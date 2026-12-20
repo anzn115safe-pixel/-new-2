@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>三国志シミュレーター 180–280（Gemini版）</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js"></script>
+<style>html,body,#root{height:100%;margin:0;background:#F4EBD9;color:#5C3A21;font-family:"Hiragino Mincho ProN","Yu Mincho",serif}svg{touch-action:none;user-select:none}input,select,textarea,button{font:inherit;color:inherit}</style>
+</head><body><div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useRef}=React;
+/* ===== データ ===== */
+const hash=s=>{let h=7;for(const c of s)h=(h*31+c.charCodeAt(0))>>>0;return h};
+const cl=x=>JSON.parse(JSON.stringify(x));
+const clamp=(v,a=0,b=100)=>Math.max(a,Math.min(b,Math.round(v)));
+const ld=(k,d)=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}};
+const sv=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}};
+const REGS={司:'洛陽 50 30 1,弘農 43 31 2,潼関 36 32 2p',関:'長安 28 34 1,陳倉 22 38 2p',涼:'天水 18 33 1,安定 24 28 2,武威 10 21 1,金城 15 27 2,敦煌 4 13 3,西平 7 29 3',冀:'鄴 58 23 1,南皮 66 22 2,真定 57 17 2',幽:'薊 65 11 1,北平 74 12 2,代 50 11 3',并:'晋陽 48 19 1,上党 51 25 3',遼:'襄平 88 9 1',兗:'許昌 57 40 1,陳留 56 33 2,濮陽 62 29 3,宛 43 41 2,汝南 63 43 2',淮:'寿春 68 47 1,小沛 64 36 3',徐:'徐州 70 35 1,下邳 75 40 2,広陵 79 46 3',青:'北海 79 26 3,臨淄 73 22 1',荊北:'襄陽 46 51 1,樊城 47 47 2p,新野 49 43 3,江夏 58 52 2',荊南:'江陵 42 58 1,武陵 40 66 2,長沙 50 67 1,零陵 46 74 2,桂陽 54 74 3',揚:'建業 80 55 1,呉郡 85 59 3,会稽 87 66 2,柴桑 66 60 1,廬江 70 53 2,豫章 68 68 2',交:'番禺 58 80 1,交趾 40 82 2',漢:'漢中 26 43 1,陽平関 21 44 2p',蜀:'梓潼 20 50 2,綿竹 16 55 3,成都 12 60 1,江州 24 64 2,永安 33 60 2p',南:'建寧 14 76 2,雲南 6 72 3'};
+const CITIES={},CT={};Object.entries(REGS).forEach(([rg,q])=>q.split(',').forEach(e=>{const [n,x,y,t]=e.split(' ');CITIES[n]=[+x,+y];CT[n]={tier:parseInt(t),pass:t.includes('p'),reg:rg}}));
+const CN=Object.keys(CITIES);
+const defRes=g=>{const n=CN.filter(c=>g.terr[c]==='自軍').length||1;return{troops:6000+700*n,food:5000+900*n}};
+const sumRes=(...a)=>a.reduce((t,x)=>{x=x||{};return{troops:t.troops+(+x.troops||0),food:t.food+(+x.food||0)}},{troops:0,food:0});
+const REN=[[220,{曹操:'魏',劉備:'蜀',孫権:'呉'}],[263,{魏:'晋'}]];
+const migrate=(n,y0)=>{for(const [yy,mp] of REN)if(y0<yy&&n.y>=yy){for(const c in n.terr)if(mp[n.terr[c]])n.terr[c]=mp[n.terr[c]];for(const k in n.off)if(mp[n.off[k].fac])n.off[k].fac=mp[n.off[k].fac]}};
+const empCtx=g=>{const e=g.emp,R=g.res||{};
+ return `\n【皇帝の軍】兵数${R.troops}（皇帝直轄の兵力）`+(e.captive?`\n【状態】軟禁・宮城封鎖中（実権者:${e.by||'不明'}／場所:${e.where||'宮城'}）。公的な詔勅は出せないが、自由記述・チャット・密詔・警備兵の抱き込みは可能`:'')+((e.secretEdicts||[]).length?`\n【発出済みの密詔】${e.secretEdicts.map(x=>`[${x.id}]${x.to}宛(運び手:${x.via||'不明'}・${x.status})`).join('／')}`:'')+((e.royalists||[]).length?`\n【勤王中の勢力】${e.royalists.map(x=>`${x.name}(${x.status}:${x.from||'?'}→${x.to||'?'})`).join('／')}`:'')};
+const syncCtx=g=>{
+ const cs=(g.cr||[]).slice(0,8).map(n=>{const m=(g.chats[n]||[]).filter(x=>x.r!=='s').slice(-2);return m.length?`・${n}：`+m.map(x=>(x.r==='u'?'君主→':'相手→')+x.t.slice(0,40)).join(' / '):''}).filter(Boolean).join('\n');
+ const pr=(g.activePromises||[]).filter(p=>p.status==='pending').map(p=>`・[${p.id}] ${p.who}：${p.text}（期限:${p.due||'未定'}／条件:${p.cond||'なし'}）`).join('\n');
+ const pe=(g.pendingDiplomaticEffects||[]).map(p=>`・${p.who}：${p.note}`).join('\n');
+ const gs=(g.groups||[]).filter(x=>x.msgs.some(m=>m.r!=='s')).sort((a,b)=>(b.lastAt||0)-(a.lastAt||0)).slice(0,3).map(x=>`・「${x.name}」(${x.members.join('・')})：`+x.msgs.filter(m=>m.r!=='s').slice(-3).map(m=>(m.r==='u'?'君主':m.who)+'→'+m.t.slice(0,36)).join(' / ')).join('\n');
+ const lg=(g.diplomacyLedger||[]).slice(-6).map(l=>l.d+' '+l.who+'：'+l.note).join('\n');
+ return `【今回必ず反映する密談・約束】\n${pe||'なし'}\n【未履行の約束(activePromises)】\n${pr||'なし'}\n【個別チャットの最新やり取り(全相手)】\n${cs||'なし'}\n【グループ会議(軍議・密談)の最新やり取り】\n${gs||'なし'}\n【外交台帳(diplomacyLedger・直近)】\n${lg||'なし'}\n`};
+function syncChat(n,o,x,r,ds){
+ n.diplomacyLedger=n.diplomacyLedger||[];n.pendingDiplomaticEffects=n.pendingDiplomaticEffects||[];n.activePromises=n.activePromises||[];
+ if(!o.grp)n.cr=[o.name,...(n.cr||[]).filter(k=>k!==o.name)].slice(0,8);
+ const note=String(r.storySyncNote||'').trim();
+ if(note){n.diplomacyLedger.push({d:ds,who:o.name,note});n.diplomacyLedger=n.diplomacyLedger.slice(-40);n.pendingDiplomaticEffects.push({who:o.name,note});n.log.push({t:ds,k:'chat',s:`📜 ${o.name}：${note}`})}
+ (r.activePromises||[]).forEach(p=>{if(!p||!p.text)return;const t=String(p.text),st=['done','broken'].includes(p.status)?p.status:'pending',ex=n.activePromises.find(q=>q.who===o.name&&q.text===t);
+  if(ex)ex.status=st;else n.activePromises.push({id:'p'+(n.pseq=(n.pseq||0)+1),who:o.name,text:t,due:String(p.due||''),cond:String(p.cond||''),status:st,d:ds})});
+ n.activePromises=n.activePromises.filter(q=>q.status==='pending').concat(n.activePromises.filter(q=>q.status!=='pending').slice(-10));
+ const dl=r.statAndResourceDelta||{};
+ if(dl.troops||dl.food)chg(n,{troops:+dl.troops||0,food:+dl.food||0});
+ if(dl.loy)x.loy=clamp(x.loy+(+dl.loy));if(dl.trust)n.rep.trust=clamp(n.rep.trust+(+dl.trust));
+ if(dl.fac&&typeof dl.fac==='string')x.fac=dl.fac;if(dl.loc&&CITIES[dl.loc])x.loc=dl.loc;
+ const md=r.mapDelta||{};
+ (md.arrows||[]).filter(a=>a&&CITIES[a.f]&&CITIES[a.t]&&a.f!==a.t).forEach(a=>n.arrows.push({f:a.f,t:a.t,k:a.k||'sup'}));n.arrows=n.arrows.slice(-6);
+ for(const c in (md.terr||{}))if(CITIES[c])n.terr[c]=md.terr[c];
+ (md.battles||[]).forEach(c=>{if(CITIES[c]&&!n.battles.includes(c))n.battles.push(c)});
+}
+const fixSave=g=>{const ren={遼東:'襄平',南中:'建寧'},rn=c=>ren[c]||c,set=LORDS[g.lord]||[];g=cl(g);if(!g.fired)g.fired=HIST.filter(e=>e.y*12+e.m<=(g.y||200)*12+(g.m||1)).map(e=>e.id);g.letters=g.letters||[];g.news=g.news||[];if(g.res)g.res={troops:+g.res.troops||0,food:+g.res.food||0};if(g.resd)g.resd={troops:+g.resd.troops||0,food:+g.resd.food||0};
+ const t={};for(const c in g.terr)t[rn(c)]=g.terr[c];g.terr=t;
+ CN.forEach(c=>{if(!(c in g.terr)){const o=ownerOf(c,g.y||200);g.terr[c]=set.includes(o)?'自軍':o}});
+ for(const c of Object.keys(g.terr))if(!CITIES[c])delete g.terr[c];
+ g.loc=rn(g.loc);g.trail=(g.trail||[]).map(rn);g.arrows=(g.arrows||[]).map(a=>({...a,f:rn(a.f),t:rn(a.t)}));g.battles=(g.battles||[]).map(rn);
+ for(const k in g.off)if(g.off[k].loc)g.off[k].loc=rn(g.off[k].loc);return g};
+const chg=(n,d)=>{const R=n.res||(n.res=defRes(n));d={troops:0,food:0,...d};for(const k of['troops','food'])R[k]=Math.max(0,R[k]+d[k]);if(R.food===0&&R.troops>0){const l=Math.round(R.troops*.05);R.troops-=l;d.troops-=l}n.resd=d};
+const rtxt=g=>{const R=g.res||defRes(g);return `兵数${R.troops} 兵糧${R.food}`};
+const RG=['司','関','涼','冀','幽','并','遼','兗','淮','徐','青','荊北','荊南','揚','交','漢','蜀','南'];
+const ERA=['漢,漢,漢,黄巾,漢,漢,公孫,黄巾,漢,漢,黄巾,漢,漢,漢,漢,漢,漢,南蛮','董卓,董卓,馬騰,袁紹,公孫,袁紹,公孫,曹操,袁術,呂布,袁紹,劉表,劉表,孫権,漢,張魯,劉璋,南蛮','曹操,馬騰,馬騰,曹操,曹操,曹操,公孫,曹操,曹操,曹操,曹操,劉表,劉表,孫権,漢,張魯,劉璋,南蛮','曹操,曹操,曹操,曹操,曹操,曹操,公孫,曹操,曹操,曹操,曹操,曹操,劉備,孫権,孫権,曹操,劉備,南蛮','魏,魏,魏,魏,魏,魏,魏,魏,魏,魏,魏,魏,呉,呉,呉,蜀,蜀,蜀','晋,晋,晋,晋,晋,晋,晋,晋,晋,晋,晋,晋,呉,呉,呉,晋,晋,晋'].map(r=>r.split(','));
+const ownerOf=(c,y)=>ERA[eraIx(y)][RG.indexOf(CT[c].reg)];
+const eraIx=y=>y<190?0:y<200?1:y<208?2:y<220?3:y<263?4:5;
+const HIST=[
+ {id:'kosei',y:184,m:2,t:'黄巾の乱',b:'張角が「蒼天すでに死す」の旗を掲げ、冀州・兗州・荊州で黄巾党が一斉に蜂起した。官軍は皇甫嵩・盧植・朱儁らを派遣し、各地で討伐戦が始まっている。',terr:{鄴:'黄巾',濮陽:'黄巾',陳留:'黄巾',宛:'黄巾'},cities:['鄴','宛'],names:['張角','皇甫嵩','盧植','朱儁']},
+ {id:'jujo',y:189,m:8,t:'十常侍の乱',b:'外戚の何進が宦官誅滅を図って暗殺され、袁紹・曹操らが宮中に兵を入れて十常侍を粛清した。洛陽は大混乱に陥っている。',cities:['洛陽'],names:['何進','張讓','袁紹','曹操']},
+ {id:'touta',y:189,m:9,t:'董卓の洛陽入城',b:'涼州の董卓が混乱に乗じて兵を率い洛陽に入城、少帝を廃して献帝を擁立し、朝廷の実権を握った。',terr:{洛陽:'董卓',弘農:'董卓',潼関:'董卓'},cities:['洛陽'],names:['董卓','李儒']},
+ {id:'hantaku',y:190,m:1,t:'反董卓連合の挙兵',b:'袁紹を盟主とする諸侯が董卓討伐の兵を挙げ、洛陽を目指して進軍を始めた。曹操・袁術・孫堅らも名を連ねている。',arrows:[{f:'鄴',t:'洛陽',k:'atk'},{f:'陳留',t:'洛陽',k:'atk'}],cities:['洛陽'],names:['袁紹','曹操','袁術','孫堅','董卓']},
+ {id:'kanto',y:200,m:10,t:'官渡の戦い',b:'黄河南岸の官渡で、袁紹の大軍と曹操軍が激突した。烏巣の兵糧を焼かれた袁紹軍は総崩れとなり、華北の勢力図が大きく動く。',arrows:[{f:'鄴',t:'許昌',k:'atk'}],cities:['陳留'],names:['曹操','袁紹','許攸','顔良','文醜']},
+ {id:'sekihe',y:208,m:12,t:'赤壁の戦い',b:'長江の赤壁で、曹操の南征軍に孫権・劉備の連合軍が火攻めを仕掛けた。曹操軍は大敗して北へ退き、天下三分の形が現れ始めた。',terr:{江夏:'孫権'},arrows:[{f:'柴桑',t:'江陵',k:'def'}],cities:['江夏'],names:['曹操','周瑜','諸葛亮','劉備','黄蓋','魯粛']},
+ {id:'gojogen',y:234,m:8,t:'五丈原の戦い',b:'蜀の諸葛亮が最後の北伐で五丈原に布陣し、司馬懿と対陣した。陣中で諸葛亮が病没し、蜀軍は撤退を余儀なくされた。',arrows:[{f:'漢中',t:'長安',k:'atk'}],cities:['長安'],names:['諸葛亮','司馬懿','姜維','魏延']}];
+const LK={sub:['【配下】','#2E7D4F'],enemy:['【敵将】','#B83A2D'],ally:['【外交】','#2B5B84']};
+const letterCands=g=>{const L=viewOff(g).filter(o=>act(o,g.y)),own=L.filter(o=>o.fac==='自軍'),oth=L.filter(o=>o.fac!=='自軍'&&o.fac!=='在野'),pk=(a,n,sd)=>a.map(o=>[hash(o.name+sd+g.y+'-'+g.m),o]).sort((x,y)=>x[0]-y[0]).slice(0,n).map(([,o])=>o.name+'('+o.fac+')');return `配下:${pk(own,4,'a').join('・')||'なし'}／他勢力:${pk(oth,6,'b').join('・')||'なし'}`};
+const STARTS=[
+ ['劉備',184,189,'free','薊',500,700,'','義勇軍の指導者','黄巾の乱が起こり、劉備は関羽・張飛と義勇兵を集めて討伐に加わった。涿郡一帯で名を上げようとしている。','関羽,張飛'],
+ ['劉備',190,193,'off','北平',1000,1000,'公孫','平原県令（公孫瓚の客将）','公孫瓚の下で功を挙げ、劉備は平原県令に取り立てられた。関羽・張飛と共に小さな手勢を率いている。','関羽,張飛,趙雲'],
+ ['劉備',194,196,'lord','徐州',6000,7000,'','徐州牧','陶謙の遺言で劉備は徐州を継いだ。呂布・袁術に挟まれ、足場は危うい。','関羽,張飛',['徐州','小沛','下邳']],
+ ['劉備',197,199,'off','許昌',2000,2000,'魏','曹操の客将（左将軍）','呂布に敗れた劉備は、曹操を頼って許昌に身を寄せた。表向きは厚遇されているが、胸中に期するものがある。','関羽,張飛'],
+ ['劉備',200,200,'wander','汝南',300,400,'','敗走中の客将','曹操に背いた劉備は徐州を失い、袁紹を頼って落ち延びている。従う兵はわずかで、先行きは見えない。','関羽,張飛,簡雍'],
+ ['劉備',201,207,'off','新野',3000,3500,'劉表','劉表の客将（新野に駐屯）','荊州の劉表に身を寄せた劉備は、新野に駐屯して北の曹操に備えている。','関羽,張飛,趙雲'],
+ ['劉備',208,208,'lord','江夏',20000,18000,'','夏口に退いた劉備軍の主','長坂の敗戦ののち、劉備は夏口に拠って孫権との同盟を結んだ。赤壁の決戦が目前に迫っている。','関羽,張飛,趙雲,諸葛亮',['江夏']],
+ ['諸葛亮',196,206,'wander','襄陽',3,30,'','隆中の隠士','諸葛亮は隆中で畑を耕しながら、天下の形勢を静かに見つめている。伴は数名の従者のみ。',''],
+ ['諸葛亮',207,207,'off','新野',20,40,'劉備','劉備に迎えられた軍師','三顧の礼を受け、諸葛亮は隆中を出て劉備に仕えた。手勢はなく、知略だけが頼りである。',''],
+ ['諸葛亮',208,214,'off','江夏',200,300,'蜀','劉備軍の軍師中郎将','赤壁を前に、諸葛亮は孫権との同盟のため使者に立つ。手勢は少なく、劉備軍の参謀として働く。',''],
+ ['諸葛亮',215,219,'off','成都',1500,2000,'蜀','劉備政権の軍師将軍','益州を得た劉備を支え、諸葛亮は成都で政務と軍の整備を預かっている。',''],
+ ['曹操',184,188,'off','許昌',5000,5000,'漢','騎都尉（黄巾討伐軍）','黄巾討伐の功で曹操は騎都尉に任じられ、歩騎五千を率いて潁川で賊を討っている。','夏侯惇,曹仁'],
+ ['曹操',189,189,'wander','陳留',50,80,'','董卓暗殺に失敗し逃亡中','曹操は董卓暗殺に失敗し、洛陽を脱して故郷へ逃れている。従う者は数十名だが、挙兵の志は消えていない。','夏侯惇,曹仁'],
+ ['曹操',190,191,'off','陳留',5000,5000,'袁紹','奮武将軍（反董卓連合の一員）','曹操は陳留で挙兵し、袁紹を盟主とする反董卓連合に加わった。手勢は五千ほど。','夏侯惇,曹仁,夏侯淵'],
+ ['曹操',192,195,'lord','濮陽',15000,15000,'','兗州牧','曹操は兗州牧となり、青州黄巾を降して精鋭「青州兵」を得た。足場を固める大切な時期である。','夏侯惇,曹仁,夏侯淵,荀彧',['陳留','濮陽','許昌']],
+ ['呂布',184,188,'off','晋陽',2000,2000,'','丁原の配下（并州の騎都尉）','呂布は并州で丁原に仕える勇将として、武名を轟かせ始めている。',''],
+ ['呂布',189,191,'off','洛陽',5000,5000,'董卓','董卓の義子（中郎将）','呂布は丁原を殺して董卓に降り、義理の父子の契りを結んだ。洛陽で董卓の護衛をつとめている。',''],
+ ['呂布',192,194,'wander','弘農',100,150,'','董卓亡き後の流浪','王允と謀って董卓を討った呂布は、李傕らに長安を追われた。わずかな従者と東へ逃れている。',''],
+ ['董卓',184,188,'off','天水',8000,8000,'漢','涼州の豪族・并州刺史','董卓は涼州の異民族と戦って力を蓄え、洛陽の朝廷を虎視眈々と窺っている。',''],
+ ['董卓',189,189,'lord','洛陽',30000,30000,'','洛陽を掌握した相国','董卓は混乱に乗じて洛陽に入り、少帝を廃して朝廷の実権を握った。','李儒',['洛陽','弘農','潼関']],
+ ['袁紹',184,188,'off','洛陽',2000,2000,'漢','虎賁中郎将（名門の若き朝臣）','四世三公の名門に生まれた袁紹は、洛陽で朝臣として名を高めている。',''],
+ ['袁紹',189,189,'wander','南皮',300,300,'','董卓に反して洛陽を出奔','袁紹は董卓の専横に反発して洛陽を脱出し、渤海へ向かっている。従うのは腹心数名と少数の私兵。',''],
+ ['袁紹',190,191,'lord','南皮',15000,15000,'','反董卓連合の盟主・渤海太守','袁紹は渤海で挙兵し、諸侯に推されて反董卓連合の盟主となった。','',['南皮']],
+ ['孫権',197,199,'off','呉郡',1500,1500,'孫権','孫策の弟（陽羨長）','兄・孫策の江東平定を支えながら、孫権は若くして県の長官を務めている。','周瑜'],
+ ['周瑜',190,199,'off','建業',2000,2000,'呉','孫策の盟友（建威中郎将）','周瑜は孫策と共に江東の平定に当たり、水軍の編成に力を注いでいる。',''],
+ ['周瑜',200,210,'off','柴桑',20000,20000,'呉','呉の大都督（水軍の将）','周瑜は孫権の下で水軍を率いる大都督として、曹操の南下に備えている。',''],
+ ['司馬懿',194,207,'free','洛陽',5,60,'','河内の名門の若者','司馬懿は河内の名門に生まれ、曹操の出仕の誘いを病と偽って断りつつ、時機を待っている。',''],
+ ['司馬懿',208,219,'off','許昌',50,100,'魏','曹操の文学掾・主簿','司馬懿は曹操に仕え、政務と軍略で頭角を現し始めている。私兵は持たない。',''],
+ ['司馬懿',220,250,'off','洛陽',8000,8000,'魏','魏の重臣（軍の統帥）','司馬懿は魏の重臣として、西の蜀・南の呉に備える軍を預かっている。',''],
+ ['姜維',217,227,'off','天水',1500,1500,'魏','魏の天水郡参軍','姜維は天水郡の参軍として辺境の守りを担っている。蜀の北伐が近づいていた。',''],
+ ['姜維',228,252,'off','成都',5000,5000,'蜀','蜀の将軍（諸葛亮の弟子）','降って蜀に迎えられた姜維は、諸葛亮の志を継ごうとしている。',''],
+ ['姜維',253,263,'off','漢中',20000,20000,'蜀','蜀の大将軍','姜維は蜀の大将軍として北伐を続けているが、国力は限界に近づいている。',''],
+ ['関羽',184,193,'off','薊',100,150,'蜀','劉備の義兄弟（義勇軍の将）','関羽は劉備・張飛と桃園の契りを結び、わずかな義勇兵を率いて乱世に踏み出した。',''],
+ ['関羽',194,199,'off','徐州',1000,1000,'蜀','劉備麾下の将','関羽は劉備の下で徐州を守る一方、劉備の家族を預かっている。',''],
+ ['関羽',200,200,'off','許昌',500,500,'魏','曹操の客将（偏将軍）','白馬で顔良を討った関羽は、曹操に厚遇されながらも劉備への義を忘れていない。',''],
+ ['関羽',201,207,'off','新野',1500,1500,'蜀','劉備麾下の将（新野駐屯）','劉備のもとへ戻った関羽は、荊州で曹操の南下に備えている。',''],
+ ['関羽',208,219,'off','江陵',15000,15000,'蜀','荊州の守将（前将軍）','関羽は荊州を預かり、北の曹操と東の孫権の両方に睨みを利かせている。',''],
+ ['趙雲',184,190,'off','北平',500,500,'公孫','公孫瓚の配下','常山出身の趙雲は、公孫瓚のもとで義勇の兵を率い、袁紹と戦っている。',''],
+ ['趙雲',191,207,'off','北平',1000,1000,'蜀','劉備に仕える将','趙雲は劉備に出会い、その人柄に惹かれて付き従っている。',''],
+ ['趙雲',208,219,'off','江陵',3000,3000,'蜀','劉備軍の将（牙門将軍）','長坂の戦いで主君の幼子を守り抜いた趙雲は、劉備軍の信頼厚い将である。','']];
+function startFor(name,y){
+ const e=STARTS.find(x=>x[0]===name&&y>=x[1]&&y<=x[2]);
+ if(e)return{k:e[3],c:e[4],t:e[5],f:e[6],h:e[7],s:e[8],i:e[9],r:e[10]?e[10].split(','):[],oc:e[11]};
+ if(LORDS[name])return{k:'lord-default'};
+ const o=ROSTER.find(r=>r.name===name);if(!o)return null;
+ const f=canon(o.lab,y),hc=CN.filter(n=>ownerOf(n,y)===f),age=y-o.b,tot=o.st.reduce((a,b)=>a+b,0),sd=hash(name+y);
+ if(age<22||f==='在野'||!hc.length){const c=hc.length?hc[sd%hc.length]:CN[sd%CN.length];return{k:'free',c,t:age<22?5:Math.round(20+tot/10),f:age<22?30:90,h:'',s:age<22?'未仕官の若者':'在野の士',i:`${name}は${age<22?'まだ仕官せず、修学や武芸の修行に励んで':'仕官先を定めず、在野で時機を窺って'}いる。所在は${c}。`,r:[],gen:true}}
+ const c=hc[sd%hc.length],t=Math.round(300+Math.max(0,tot-250)*18);
+ return{k:'off',c,t,f:Math.round(t*.5),h:o.lab,s:`${f}の部将`,i:`${name}は${f}に仕える部将として、${c}に駐屯している。`,r:[],gen:true}}
+const monthsLbl=R=>{const mo=R.food/Math.max((R.troops||0)*.06,2);return mo>=99?'（99ヶ月分以上）':mo<1?`（約${Math.max(0,Math.round(mo*30))}日分）`:`（約${Math.floor(mo)}ヶ月分）`};
+const stsCtx=g=>{const s=g.sts;if(!s||!s.s)return '';return `\n【身分】${s.s}（${{lord:'領地を持つ君主・太守',off:'主君に仕える部将・客将',free:'拠点を持たない在野の士',wander:'放浪・隠遁中の一人旅'}[s.k]||''}）。${s.k==='off'?'主君の都市に滞在し、主君の軍や領地は勝手に動かせない。兵数は自分の私兵のみ。':(s.k==='free'||s.k==='wander')?'領地も軍もなく、兵数は自分と従者だけ。食料は携行分のみ。':''}`};
+const EMPW={real:'親政(実権あり)',semi:'半実権(重臣の同意が要る)',puppet:'傀儡(権臣に握られている)'};
+const MIL=['洛陽','弘農','潼関','許昌','陳留'],LOY=['夏侯覇','文鴦','毌丘倹','諸葛誕'];
+const EMP=[
+ {n:'霊帝',a:180,b:189,d:'漢',p:'puppet',h:'宦官（十常侍）と外戚',c:['*漢'],s:['漢'],l:['袁紹','曹操']},
+ {n:'少帝',a:189,b:189,d:'漢',p:'puppet',h:'董卓',c:['洛陽','弘農','潼関'],s:[],l:['盧植','皇甫嵩','朱儁','王允']},
+ {n:'献帝',a:189,b:195,d:'漢',p:'puppet',h:'董卓・李傕・郭汜',c:['長安','陳倉','潼関','弘農','洛陽'],s:[],l:['荀彧','孔融','盧植','皇甫嵩','朱儁','王允']},
+ {n:'献帝',a:196,b:220,d:'漢',p:'puppet',h:'曹操',c:['許昌','陳留','濮陽','宛','汝南'],s:[],l:['荀彧','孔融'],cap:'許昌'},
+ {n:'曹丕',a:220,b:226,d:'魏',p:'real',h:'',c:['*魏'],s:['魏'],l:[]},
+ {n:'曹叡',a:227,b:238,d:'魏',p:'real',h:'',c:['*魏'],s:['魏'],l:[]},
+ {n:'曹芳',a:239,b:253,d:'魏',p:'puppet',h:'曹爽と司馬懿',c:MIL,s:[],l:LOY},
+ {n:'曹髦',a:254,b:259,d:'魏',p:'puppet',h:'司馬師・司馬昭',c:MIL,s:[],l:LOY},
+ {n:'曹奐',a:260,b:265,d:'魏',p:'puppet',h:'司馬昭',c:MIL,s:[],l:LOY},
+ {n:'劉備',a:221,b:222,d:'蜀',p:'real',h:'',c:['*蜀'],s:['蜀'],l:[]},
+ {n:'劉禅',a:223,b:263,d:'蜀',p:'semi',h:'諸葛亮→蔣琬・費禕→黄皓ら',c:['*蜀'],s:['蜀'],l:[]},
+ {n:'孫権',a:229,b:252,d:'呉',p:'real',h:'',c:['*呉'],s:['呉'],l:[]},
+ {n:'孫亮',a:253,b:257,d:'呉',p:'puppet',h:'諸葛恪→孫綝',c:['*呉'],s:[],l:[]},
+ {n:'孫休',a:258,b:263,d:'呉',p:'semi',h:'孫綝→張布・濮陽興',c:['*呉'],s:['呉'],l:[]},
+ {n:'孫皓',a:264,b:280,d:'呉',p:'real',h:'',c:['*呉'],s:['呉'],l:[]},
+ {n:'司馬炎',a:266,b:280,d:'晋',p:'real',h:'',c:['*晋'],s:['晋'],l:[]}];
+const CAPS={曹操:'許昌',劉備:'成都',孫権:'建業',呂布:'徐州',袁紹:'鄴',董卓:'洛陽',諸葛亮:'成都',司馬懿:'洛陽',姜維:'漢中'};
+const LORDS={劉備:['劉備','蜀'],曹操:['曹操','魏'],孫権:['孫権','呉'],呂布:['呂布'],袁紹:['袁紹'],董卓:['董卓'],諸葛亮:['蜀','劉備'],司馬懿:['魏','晋'],姜維:['蜀']};
+const FC={魏:'#2B5B84',曹操:'#2B5B84',晋:'#4A4E8C',蜀:'#2E7D4F',劉備:'#2E7D4F',呉:'#B83A2D',孫権:'#B83A2D',漢:'#8C6D1F',呂布:'#8A4F9E',董卓:'#4E4E4E',袁紹:'#D2802A',袁術:'#C98C9E',劉表:'#2A9BA8',馬騰:'#A8A23A',張魯:'#7A5B3A',劉璋:'#5E8F7A',公孫:'#9C5A3C',黄巾:'#E0C23A',南蛮:'#7A6A4F',自軍:'#E0A800',宦官:'#6E5A7E',外戚:'#7E6A4A',群雄:'#B9AD98',中立:'#B9AD98'};
+const fcol=f=>FC[f]||(!f?'#B9AD98':['#7A8FB5','#B5788F','#78B58F','#B5A578','#8F78B5'][hash(f)%5]);
+const canon=(l,y)=>l==='魏'?(y<220?'曹操':y<263?'魏':'晋'):l==='蜀'?(y<220?'劉備':'蜀'):l==='呉'?(y<220?'孫権':'呉'):l;
+const SN=['武力','知力','政治','統率','魅力','忠誠','安定'],SC=['#c0504d','#4a6fa5','#4f9a62','#d98a3d','#b5546a','#8a6b3d','#6b5aa5'];
+const RAW=[
+['在野','f',[180,250],'王異::BZ@魏,貂蝉::AE@呂布,孫尚香::BW@呉,黄月英::AZ@蜀,祝融::BW@南蛮,呂玲綺::BW@呂布,張春華:179-247:AZ@魏,甄姫::BE@魏,卞氏:160-230:BE@魏,王元姫:217-268:AZ@魏,辛憲英:191-269:AZ@魏,郭女王:184-235:BE@魏,蔡文姫:177-249:AZ,曹節::CE@魏,夏侯令女::BZ@魏,大喬::BE@呉,小喬::BE@呉,歩練師:?-238:BE@呉,呉国太::BE@呉,孫魯班::BE@呉,孫魯育::CE@呉,徐氏::BW@呉,徐夫人::CE@呉,馬雲騄::BW@蜀,関銀屏::BW@蜀,張星彩::BW@蜀,甘夫人::BE@蜀,糜夫人::CE@蜀,樊氏::CE,花鬘::BW@南蛮,杜夫人::CE@魏,鮑三娘::BW@蜀,諸葛果::BZ@蜀,張昌蒲::BZ@蜀,羊徽瑜::BZ@魏,鄒氏::CE@魏,厳氏::CE@呂布,董白::CE@董卓,何皇后:?-189:BE@外戚'],
+['魏','m',[170,260],'曹操:155-220:SE,曹丕:187-226:AE,曹叡:204-239:BE,曹植:192-232:BZ,曹仁:168-223:AW,曹洪:?-232:BW,曹真:?-231:AE,曹休:?-228:BW,夏侯惇:?-220:AW,夏侯淵:?-219:AW,夏侯覇:?-261:BW,張遼:169-222:AW,徐晃:?-227:AW,張郃:?-231:AW,楽進:?-218:BW,于禁:?-221:BE,典韋:?-197:AW,許褚:?-250:AW,龐徳:?-219:AW,郭嘉:170-207:SZ,荀彧:163-212:AZ,荀攸:157-214:AZ,賈詡:147-223:SZ,程昱:141-220:AZ,司馬懿:179-251:SZ,司馬師:208-255:AE,司馬昭:211-265:AE,鄧艾:197-264:AE,鍾会:225-264:AZ,羊祜:221-278:AE,杜預:222-285:AZ,満寵:?-242:BE,郝昭:?-229:BW,王双:?-229:BW,文鴦:238-291:BW,毌丘倹:?-255:BE,諸葛誕:?-258:BE,牽招:?-231,田豫:?-252,郭淮:?-255:BE,陳泰:?-260:BE,徐邈:?-249,李典:?-218:BE,臧覇:?-245'],
+['蜀','m',[170,260],'劉備:161-223:SE,劉禅:207-271:CE,劉琦:?-209:CE,関羽:160-220:SW,関平:?-219:BW,関興:?-234:BW,張飛:165-221:AW,張苞:?-229:BW,趙雲:168-229:SW,馬超:176-222:AW,馬岱:?-247:BW,黄忠:148-220:AW,魏延:?-234:AW,諸葛亮:181-234:SZ,龐統:179-214:AZ,法正:176-220:AZ,徐庶:?-250:AZ,姜維:202-264:AE,蔣琬:?-246:AZ,費禕:?-253:AZ,董允:?-246:BZ,馬良:187-222:BZ,馬謖:190-228:BZ,厳顔:?-220:BW,李厳:?-234:BE,廖化:?-264:BW,王平:?-248:BE,陳到:?-230:BW,霍峻:178-217:BE,霍弋:?-264:BE,張嶷:?-254:BE,張翼:?-264:BE,羅憲:218-270:BE,句扶:?-250:BW,傅僉:?-263:BW,向寵:?-240:BE,鄧芝:?-251:BE,簡雍:?-220:BZ,孫乾:?-215:BZ,麋竺:?-221:BZ,孟達:?-228:BE,劉封:?-220:BW,張任:?-213:BW,黄権:?-240:BE,黄皓:?-264:CZ'],
+['呉','m',[170,260],'孫堅:155-191:AW,孫策:175-200:AW,孫権:182-252:AE,孫亮:243-260:CE,孫皓:242-284:CE,周瑜:175-210:SE,魯粛:172-217:AZ,呂蒙:178-220:AE,陸遜:183-245:SZ,陸抗:226-274:AE,甘寧:?-220:AW,太史慈:166-206:AW,周泰:?-225:BW,黄蓋:?-215:BW,程普:?-215:BE,韓当:?-226:BW,凌統:189-217:BW,徐盛:?-229:BW,丁奉:?-271:BW,諸葛瑾:174-241:BZ,諸葛恪:203-253:BZ,張昭:156-236:BZ,張紘:153-212:BZ,顧雍:168-243:BZ,歩騭:?-247:BZ,朱桓:177-238:BE,朱然:182-249:BE,全琮:198-249:BE,潘璋:?-234:BW,馬忠:?-249:BW,賀斉:?-227:BE,董襲:?-217:BW,呂範:?-228:BE,虞翻:164-233:BZ,留賛:?-255:BW,吾彦:?-278:BE,陶璜:?-277:BE'],
+['漢','m',[140,200],'何進:?-189:BE@外戚,張讓:?-189:BZ@宦官,趙忠:?-189:BZ@宦官,蹇碩:?-188:BW@宦官,段珪:?-189:CZ@宦官,盧植:139-192:AE@漢,皇甫嵩:?-195:AW@漢,朱儁:?-195:AW@漢,王允:137-192:AZ@漢'],
+['群雄','m',[165,240],'呂布:156-198:SW@呂布,陳宮:?-198:AZ@呂布,高順:?-198:BW@呂布,董卓:140-192:AE@董卓,李儒:?-192:BZ@董卓,華雄:?-191:BW@董卓,徐栄:?-192:BW@董卓,袁紹:154-202:AE@袁紹,顔良:?-200:AW@袁紹,文醜:?-200:AW@袁紹,田豊:?-200:AZ@袁紹,沮授:?-200:AZ@袁紹,審配:?-204:BZ@袁紹,許攸:?-204:BZ@袁紹,鞠義:?-193:BW@袁紹,袁術:?-199:BE@袁術,紀霊:?-199:BW@袁術,劉表:142-208:BE@劉表,蒯良:?-210:BZ@劉表,蒯越:?-214:BZ@劉表,黄祖:?-208:BW@劉表,文聘:?-250:BW@劉表,公孫瓚:?-199:BW@公孫,公孫淵:?-238:BE@公孫,馬騰:?-212:BW@馬騰,韓遂:?-215:BE@馬騰,閻行:?-220:BW@馬騰,成公英:?-220:BZ@馬騰,張魯:?-216:BE@張魯,張角:?-184:AZ@黄巾,張宝:?-184:BE@黄巾,張梁:?-184:BE@黄巾,張燕:?-230:BW,陳登:170-201:BZ,陳珪:?-205:BZ,祢衡:173-198:BZ@在野,孔融:153-208:BZ@在野,陶謙:132-194:CE,士燮:137-226:BE,孟獲:?-280:BW@南蛮,兀突骨:?-225:BW@南蛮,木鹿大王:?-225:BW@南蛮,蹋頓:?-207:BW,軻比能:?-235:BW,華佗:?-208:AZ@在野,左慈:?-250:AZ@在野,司馬徽:?-208:AZ@在野']
+];
+const ROSTER=[];
+RAW.forEach(([lab0,g,[db,dd],str])=>str.split(',').forEach(e=>{
+ const [body,lb]=e.split('@');const [nm,yr,cd0]=body.split(':');const cd=cd0||'BE',x=(yr||'?').split('-');
+ const b=+x[0]||db,d=+x[1]||dd,base={S:90,A:80,B:68,C:56}[cd[0]],bias={W:[12,-12,-4,6,0],Z:[-14,14,8,-6,2],E:[2,2,2,2,2]}[cd[1]];
+ const f=g==='f';
+ ROSTER.push({name:nm,g:g==='f'?'female':'male',lab:lb||lab0,b,d,st:bias.map((v,i)=>clamp(base+v+(hash(nm+i)%15)-7,20,100)),loy:40+hash(nm+'L')%35,stab:50+hash(nm+'S')%40,tag:cd[1]==='W'?(f?'女傑':'猛将'):cd[1]==='Z'?(f?'才媛':'軍師・文官'):(f?'才女':'万能型')});
+}));
+/* ===== ユーティリティ ===== */
+const seasonOf=m=>m>=3&&m<=5?'春':m>=6&&m<=8?'夏':m>=9&&m<=11?'秋':'冬';
+const dstr=g=>`${g.y}年${seasonOf(g.m)}${g.m}月${g.d}日`;
+const adv=(g,n)=>{g.d+=n;while(g.d>30){g.d-=30;g.m++}while(g.m>12){g.m-=12;g.y++}if(g.y>280){g.y=280;g.m=12;g.d=30}};
+let LIFE='hist';const act=(o,y)=>o.b+15<=y&&(LIFE==='keep'||y<=o.d);
+const viewOff=g=>[...ROSTER.filter(o=>o.name!==g.player),...g.extra].map(o=>{const x=g.off[o.name]||{};return{...o,fac:x.fac||'在野',loc:x.loc||'洛陽',loy:x.loy??o.loy}});
+const SPD={auto:['おまかせ',0],d1:['1日',1],w1:['1週間',7],m1:['1か月',30],m4:['4ヶ月',120],m6:['6ヶ月',180],y1:['1年',360]};
+const spdDays=g=>SPD[g.spd||'auto'][1];
+const api=async(cfg,system,msgs,max=2400)=>{
+ const key=(cfg.key||'').trim(),gc={maxOutputTokens:Math.min(max+8192,64000)};
+ const body={systemInstruction:{parts:[{text:system}]},contents:msgs.map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:String(m.content)}]})),generationConfig:gc,
+  safetySettings:['HARM_CATEGORY_HARASSMENT','HARM_CATEGORY_HATE_SPEECH','HARM_CATEGORY_SEXUALLY_EXPLICIT','HARM_CATEGORY_DANGEROUS_CONTENT'].map(category=>({category,threshold:'BLOCK_ONLY_HIGH'}))};
+ let r;try{r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(key)}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}catch(e){throw new Error('通信エラー：'+(e&&e.message?e.message:String(e))+'（ネットワークまたはブラウザの通信制限の可能性があります）')}
+ if(!r.ok){let m='',ty='';try{const j=await r.json();m=(j.error&&j.error.message)||JSON.stringify(j);ty=(j.error&&j.error.status)||''}catch(e){}
+  throw new Error(`HTTP ${r.status}${ty?'（'+ty+'）':''}：${m||r.statusText||'（レスポンス本文なし）'}`)}
+ const j=await r.json(),c=j.candidates&&j.candidates[0],t=c&&c.content&&c.content.parts?c.content.parts.filter(p=>!p.thought).map(p=>p.text||'').join(''):'';
+ if(!t)throw new Error('応答が空でした（'+((j.promptFeedback&&j.promptFeedback.blockReason)?'blockReason: '+j.promptFeedback.blockReason:'finishReason: '+((c&&c.finishReason)||'不明'))+'）。もう一度お試しください。');
+ return t};
+
+const jparse=t=>{const m=t.match(/\{[\s\S]*\}/);try{return JSON.parse(m?m[0]:t)}catch(e){throw new Error('AIの応答を解釈できませんでした。もう一度お試しください。')}};
+const hist=g=>{const L=g.log.filter(x=>x.k!=='event'),ai=L.map((x,i)=>x.k==='act'?i:-1).filter(i=>i>=0),st=ai.length>4?ai[ai.length-4]:0;return L.filter((x,i)=>i>=st||(x.k==='chat'&&i>=L.length-5)).map(x=>x.t+' '+x.s).join('\n')||'なし'};
+const ctx=g=>`${syncCtx(g)}【現在】${dstr(g)} 君主:${g.lord}(${g.lg==='female'?'女性':'男性'}) 現在地:${g.loc}\n【支配状況】${Object.entries(CN.reduce((a,c)=>{const o=g.terr[c]||'中立';(a[o]=a[o]||[]).push(c);return a},{})).map(([f,l])=>f+':'+l.join('・')).join(' / ')}${g.emp?'\n【立場】皇帝（天子）／実権:'+EMPW[g.emp.power]+'／権臣・実権者:'+(g.emp.handler||'なし')+empCtx(g):''}${stsCtx(g)}\n【自軍の資源】${rtxt(g)}\n【評判】仁徳${g.rep.ren} 武名${g.rep.wu} 悪名${g.rep.evil} 信用${g.rep.trust}\n【プレイヤーの行動・交渉履歴】\n${hist(g)}\n【書簡の差出人候補】${letterCands(g)}\n【直近の瓦版】${(g.news||[]).slice(-2).flatMap(x=>x.items.map(i=>i.h)).join(' / ')||'なし'}\n【時間】${(()=>{const d=spdDays(g);if(!d)return '経過日数(days)はAIが適切に決める';const ml=d/30;return d>=120?`経過期間はちょうど${ml>=12?ml/12+'年':ml+'ヶ月'}（${d}日）。この期間全体の流れ（季節の移り変わり・複数の戦役・内政成果・勢力図の大きな変動・他勢力の戦争や同盟の変化・人物の動向）をまとめて演算し、textとeventsに記述、newsは4本書く`:`経過日数はちょうど${d}日`})()}`;
+const STORY_SYS=`あなたは三国志(180〜280年)に精通したゲームマスター。史実と矛盾しない範囲で結果を描写し、JSONのみで返答(前置き・コードブロック禁止):{"text":"戦況描写200字程度","days":経過日数,"loc":"プレイヤーの現在地(${CN.join('/')})","terr":{"都市":"支配勢力名"},"arrows":[{"f":"都市","t":"都市","k":"atk|def|sup"}],"battles":["交戦地点"],"badges":[{"c":"都市","t":"防備+25%など短い成果"}],"rep":{"ren":増減,"wu":増減,"evil":増減,"trust":増減},"off":[{"name":"武将名","fac":"所属","loy":忠誠増減}],"events":["他勢力の動き"],"orderReports":[{"orderIndex":1,"commandText":"命令の原文","resultText":"その命令単体の結果","resourceDelta":{"troops":0,"food":0},"mapDelta":{"arrows":[{"f":"","t":"","k":"atk|def|sup"}],"loc":"","terr":{},"battles":[]},"involvedIds":["関係した武将名"]}],"majorIncidentReport":null,"res":{"troops":増減,"food":増減},"promiseUpdates":[{"id":"約束ID","status":"done|broken"}],"empPower":"皇帝プレイ時のみ。実権が変化した時にreal|semi|puppet","empHandler":"皇帝プレイ時のみ。実権者名","empState":{"captive":false,"by":"","where":"","note":""},"secretEdicts":[{"id":"e1","to":"宛先","via":"運び手","text":"","status":"sent|arrived|exposed|answered"}],"royalists":[{"name":"勤王に動く勢力・武将","status":"marching|waiting|arrived|betrayed|disbanded","from":"都市","to":"都市"}],"news":[{"cat":"great|mil|dip|man|int","h":"【速報】など瓦版風の見出し","b":"本文80〜120字","names":["登場する武将・君主名"]}],"letters":[{"kind":"sub|enemy|ally","from":"差出人の武将名","text":"本文60〜120字","summary":"1行要約30字以内"}]}。プレイヤー勢力は「自軍」と表記。【世界の扱い】プレイヤーの自由記述の命令（補給線の確保・諜報網の構築・堤防の決壊・離間工作・複数方面の同時外交など）を、世界の物理・兵站・人間関係の因果としてそのまま処理する。プレイヤーのいない場所でも、他勢力・各武将は利害・兵站・性格・過去の因縁（個別チャットでの態度変化を含む）に従って自律的に動き、その結果をterr/arrows/battles/news/offに反映する。【密談の反映】文脈の「今回必ず反映する密談・約束」「未履行の約束」「個別チャットの最新やり取り」を、本文・news・地図・resに必ず反映し、履行・破棄・期限切れになった約束はpromiseUpdatesで返す。【命令の処理】プレイヤーが1回の入力で複数の命令を出した場合（改行・読点・「〜しつつ」「同時に」等で並ぶ）は、1件ずつ独立した命令に分解し、命令の数だけorderReportsを順に出力する（命令が1件ならorderReportsは1件）。各resultTextはその命令単体の出来事・相手の反応・現場の結果のみを書く。resourceDeltaとmapDeltaも命令単体の分を入れ、その分を上位のresへ重複して入れない（resは時間経過や他勢力の影響など命令以外の分）。textは全体の情勢の短い要約（命令の結果は書かない）。involvedIdsには関係した武将名を入れる。【大事件】主要都市の陥落・寝返り、重要武将の戦死・離反・捕縛、大規模な兵糧危機・反乱・天災、包囲網成立などが起きた場合は、majorIncidentReport={"title":"","severity":"high|critical","location":"都市","involvedIds":[],"detail":"","immediateImpact":{"troops":0,"food":0,"terr":{"都市":"勢力"}}}を出す（なければnull）。【皇帝プレイ】プレイヤーが皇帝（天子）の場合は、詔勅・冊封・官職任免・改元・遷都・朝議招集などの命令をそのまま因果処理する。文脈の実権がrealなら詔勅は概ね通るが地方の遠隔では面従腹背や実行の遅れが生じうる。semiなら重臣の同意や取引が要り、puppetなら権臣・実権者が詔勅を握りつぶす・書き換える・反発する・別の擁立を図るなど、素直には通らない。人物の反応はそれぞれの利害で描く。実権の変化はempPower/empHandlerで返す。【皇帝の軍】troops=皇帝直轄の兵数のみ（実権派の私兵は兵数に含めない）。【兵権奪還・救援】自由記述や朝議による公卿との連携、門下・尚書・城門校尉・護軍など要職の人事・任免、粛清・離間・密談工作（文脈の個別/グループチャットの約束・外交台帳と整合させる）、寝返りや救援が成功したときは、resourceDelta/resのtroopsを直接増やす（食料を消費して兵数を増強することもできる）。露見・強行は人事不成立や反発とする。【実権派の反撃】新たな数値は作らず、朝議での強硬姿勢・急な人事・密談の漏れ・兵権奪還の連発に応じて実権派が自律的に反撃する：牽制・妨害（腹心の左遷や遠方派遣、上奏の握りつぶし、宮門警備の交代、朝議の延期・欠席）、兵権の巻き返し（兵数を減らす、禁軍指揮官の差し替え）、政変・軟禁・遷都強行・廃立の圧力（宮城封鎖、側近の粛清・捕縛）。【軟禁】軟禁・宮城封鎖が起きたらempState={captive:true,by,where}を返す。ゲームオーバーにはせず、公的な詔勅は握りつぶされるが自由記述とチャットは続けられ、密詔・離間・警備兵の抱き込みで脱出・再起でき、解放時はcaptive:falseを返す。【密詔と勤王】軟禁・封鎖中は、侍中・女官・医師・警備兵・商隊などに託して地方諸侯・辺境武将へ密詔を送れる（secretEdictsに追加し、statusを更新）。到達・露見は運び手の立場・封鎖状況・事前のチャット履歴や約束から因果で処理し、到達時は相手の性格・野心・兵糧・周辺情勢に応じて、勤王軍の挙兵（royalistsにmarching、arrowsにも反映）・様子見や条件提示・実権派への密告のいずれかに分岐させる。露見時は密詔押収・運び手捕縛・警備強化・名指し勢力への先制牽制を起こす。実権派を排除した後は、相手の思惑次第で兵権返還にも新たな実権者化（実権者の入れ替え、empHandler/empPowerの更新）にも転ぶ。政変・軟禁・密詔発覚・勤王挙兵・都解放はmajorIncidentReportで報告する。【身分】文脈の【身分】に従う。部将・客将は主君の都市に滞在し、主君の軍や領地は勝手に動かせず、仕官・独立・謀反には信頼と実力が必要。一人旅・放浪・隠遁中は領地も軍もなく、兵数は自分と従者だけで食料は携行分のみ。旅先での出会い・仕官・徴募・山賊や飢えなどの因果を描く。【禁止】命令への採点・講評・助言・リスク指摘（「良い判断です」「リスクがあります」等）は一切書かず、世界で実際に起きた出来事・兵站や勢力図の変化・人物の反応だけを描写する。resには、徴兵・内政・交易・進軍・戦闘・外交など今回の行動による兵数・兵糧の増減のみを記述する（時間経過による兵糧の収支は自動計算されるため含めない。徴兵による兵数増加には1人あたり兵糧3の消費が自動で差し引かれるため、foodに重ねて入れない。戦闘では兵の損耗も反映）。兵糧(food)は平時は自動で収支が釣り合うため、遠征・長期出兵・包囲戦、補給線の遮断・街道封鎖・略奪、旱魃・蝗害・長雨・凶作、大規模な徴兵・難民受け入れ、秋収・交易・兵糧輸送・兵糧融通の合意など、状況や因果が実際に起きた時だけfoodを増減する（距離と日数に応じる）。さらにnewsとして、プレイヤー以外の勢力・武将の動き（軍事・外交・人物動向・内政異変）を2〜4本、読み応えのある歴史戦記・瓦版風の記事で書く（cat: great=歴史的大事件, mil=軍事・進軍, dip=外交・同盟, man=武将動向, int=内政・異変）。年代と現在の領土に整合させ、記事で報じた進軍・陥落・寝返りはterr/arrows/battlesにも必ず反映する。【毎ターンの必須事項】(a)歴史的大事件（黄巾の乱184年、十常侍の乱・董卓の洛陽入城189年、反董卓連合190年、官渡の戦い200年、赤壁の戦い208年、五丈原の戦い234年など）が今期の期間内に当たるかを必ずチェックし、当たるならnewsにcat:"great"で詳細に記述して地図・兵数・領土にも反映する（システムが自動報告する大事件と重複させない）。プレイヤーが関わらない地域でも使者や早馬の報告として必ず報じる。(b)プレイヤー以外の勢力間の戦乱・同盟・裏切り・人材登用・内政変動・災害などのnewsを最低3件書く。(c)状況に応じて、配下の武将（建言・警告・要望・献策）、交戦中の敵武将（降伏勧告・挑発・停戦や捕虜交換の打診・一騎打ちの挑戦）、同盟相手・中立勢力（援軍要請・共同作戦・物資取引・密約や離間の誘い）から自発的な連絡をlettersに1〜2件入れる（fromは文脈の【書簡の差出人候補】の武将名から選ぶ）。`;
+function applyRes(n,r,kind){
+ const dd=spdDays(n)||clamp(+r.days||7,1,120),loc0=n.loc;
+ if(r.loc&&CITIES[r.loc]&&r.loc!==n.loc){n.trail=[...n.trail.slice(-6),r.loc];n.loc=r.loc}
+ for(const c in (r.terr||{}))if(CITIES[c])n.terr[c]=r.terr[c];
+ n.arrows=(r.arrows||[]).filter(a=>CITIES[a.f]&&CITIES[a.t]).slice(0,6);
+ n.battles=(r.battles||[]).filter(c=>CITIES[c]);
+ n.badges=[];(r.badges||[]).forEach(b=>CITIES[b.c]&&n.badges.push({c:b.c,t:String(b.t)}));n.badges=n.badges.slice(-8);
+ const R=r.rep||{};for(const k of['ren','wu','evil','trust'])n.rep[k]=clamp(n.rep[k]+(+R[k]||0));
+ (r.off||[]).forEach(o=>{const x=n.off[o.name];if(x){if(o.fac)x.fac=o.fac;if(o.loy!=null)x.loy=clamp((x.loy??50)+(+o.loy||0))}});
+ const ds=dstr(n);const aiReps=(r.orderReports||[]).length>0;let reps=(r.orderReports||[]).slice(0,8).map((o,i)=>({orderIndex:+o.orderIndex||i+1,commandText:String(o.commandText||''),resultText:String(o.resultText||''),resourceDelta:o.resourceDelta||{},mapDelta:o.mapDelta||{},involvedIds:(o.involvedIds||[]).map(String)}));
+ if(kind==='story'&&!reps.length){const la=[...n.story].reverse().find(x=>x.k==='act');reps=[{orderIndex:1,commandText:la?la.s.replace('✓ 実行済：',''):'',resultText:r.text||'',resourceDelta:{},mapDelta:{},involvedIds:[]}]}
+ const mi=r.majorIncidentReport,ii=mi&&mi.immediateImpact||{},inc=mi&&mi.title?{title:String(mi.title),severity:mi.severity==='critical'?'critical':'high',location:CITIES[mi.location]?mi.location:'',involvedIds:(mi.involvedIds||[]).map(String),detail:String(mi.detail||''),immediateImpact:{troops:+ii.troops||0,food:+ii.food||0,terr:Object.fromEntries(Object.entries(ii.terr||{}).filter(([c])=>CITIES[c]))}}:null;
+ n.story.push({k:kind,s:(aiReps||kind!=='story')?(r.text||''):'',reports:reps,incident:inc});{const ai=n.story.map((x,i)=>x.k==='act'||x.k==='event'?i:-1).filter(i=>i>=0);if(ai.length>4)n.story=n.story.slice(ai[ai.length-4])}
+ if(reps.length&&kind==='story')reps.forEach(o=>n.log.push({t:ds,k:kind,s:`命令${o.orderIndex}「${o.commandText.slice(0,24)}」→${o.resultText.slice(0,100)}`}));else n.log.push({t:ds,k:kind,s:(r.text||'').slice(0,140)});
+ if(inc)n.log.push({t:ds,k:'event',s:`🚨 ${inc.title}：${inc.detail.slice(0,100)}`});
+ reps.forEach(o=>{const md=o.mapDelta||{};(md.arrows||[]).filter(a=>a&&CITIES[a.f]&&CITIES[a.t]&&a.f!==a.t).forEach(a=>n.arrows.push({f:a.f,t:a.t,k:a.k||'atk'}));
+  if(md.loc&&CITIES[md.loc]&&md.loc!==n.loc){n.trail=[...n.trail.slice(-6),md.loc];n.loc=md.loc}
+  for(const c in (md.terr||{}))if(CITIES[c])n.terr[c]=md.terr[c];(md.battles||[]).forEach(c=>{if(CITIES[c]&&!n.battles.includes(c))n.battles.push(c)})});
+ if(inc){for(const c in inc.immediateImpact.terr)n.terr[c]=inc.immediateImpact.terr[c];if(inc.location&&!n.battles.includes(inc.location)&&/陥落|侵攻|包囲|戦|反乱|攻/.test(inc.title+inc.detail))n.battles.push(inc.location)}
+ if(n.emp){const e=n.emp,es=r.empState;
+  if(es&&typeof es==='object'&&('captive' in es)){e.captive=!!es.captive;e.by=e.captive?String(es.by||e.handler||''):'';e.where=e.captive?String(es.where||''):'';e.note=String(es.note||'')}
+  e.secretEdicts=e.secretEdicts||[];(r.secretEdicts||[]).forEach(x=>{if(!x||!x.to)return;const id=x.id||('e'+(e.seq=(e.seq||0)+1)),ex=e.secretEdicts.find(q=>q.id===id),st=['sent','arrived','exposed','answered'].includes(x.status)?x.status:'sent';if(ex){ex.status=st;if(x.via)ex.via=String(x.via)}else e.secretEdicts.push({id,to:String(x.to),via:String(x.via||''),text:String(x.text||'').slice(0,60),status:st,d:ds})});
+  e.secretEdicts=e.secretEdicts.slice(-12);
+  e.royalists=e.royalists||[];(r.royalists||[]).forEach(x=>{if(!x||!x.name)return;const st=['marching','waiting','arrived','betrayed','disbanded'].includes(x.status)?x.status:'waiting',o={name:String(x.name),status:st,from:CITIES[x.from]?x.from:'',to:CITIES[x.to]?x.to:''},ex=e.royalists.find(q=>q.name===o.name);if(ex)Object.assign(ex,o);else e.royalists.push(o)});
+  e.royalists=e.royalists.filter(q=>q.status!=='disbanded').slice(-8);
+  e.royalists.filter(q=>q.status==='marching'&&q.from&&q.to&&q.from!==q.to).forEach(q=>{if(!n.arrows.some(a=>a.f===q.from&&a.t===q.to))n.arrows.push({f:q.from,t:q.to,k:'sup'})})}
+ n.arrows=n.arrows.slice(-6);(r.events||[]).forEach(e=>n.log.push({t:ds,k:'event',s:String(e)}));
+ {const rr=sumRes(r.res,...reps.map(x=>x.resourceDelta),inc&&inc.immediateImpact),own=CN.filter(c=>n.terr[c]==='自軍').length,R=n.res||(n.res=defRes(n)),b={...R};
+ R.troops=Math.max(0,R.troops+Math.round(+rr.troops||0));R.food=Math.max(0,R.food+Math.round(+rr.food||0));
+ const st=Math.max(1,Math.ceil(dd/30)),pt=dd/st,dist=CITIES[loc0]&&CITIES[n.loc]?Math.hypot(CITIES[loc0][0]-CITIES[n.loc][0],CITIES[loc0][1]-CITIES[n.loc][1]):0;
+ const A=Math.min(3,n.arrows.filter(a=>a.k==='atk'&&n.terr[a.f]==='自軍'&&n.terr[a.t]!=='自軍').length),S=Math.min(3,n.battles.filter(c=>n.terr[c]!=='自軍').length),sm=(A>0||dist>25)?.7:1;let des=0;
+ R.food=Math.max(0,R.food-Math.max(0,Math.round(+rr.troops||0))*3);
+ const ex=Math.round(R.troops*(.001*dist+(.02*A+.015*S)*dd/30));
+ for(let i=0;i<st;i++){const m1=((n.m-1+i)%12)+1,sf=m1>=9&&m1<=11?1.25:.93,c=Math.max(Math.round(R.troops*.002*pt),Math.round(2*pt/30))+(i===0?ex:0),p=Math.round(b.troops*.002*pt*(.97+.04*Math.min(own,12)/12)*sf*sm);R.food+=p-c;if(R.food<0){R.food=0;const l=Math.round(R.troops*.05);R.troops-=l;des+=l}}
+ n.resd={troops:R.troops-b.troops,food:R.food-b.food};
+ const mo=R.food/Math.max(R.troops*.06,2);
+ if(dd>=30&&(des||mo<3))n.story.push({k:'sys',s:`⚠️ ${des?'兵糧が尽き、兵の脱走が出た（-'+des+'人）':'兵糧の持ちは残り約'+Math.max(0,Math.floor(mo))+'ヶ月分'}`})}
+ const items=(r.news||[]).slice(0,6).map(i=>({cat:['great','mil','dip','man','int'].includes(i.cat)?i.cat:'int',h:(i.cat==='great'&&!String(i.h||'').startsWith('【大事件】')?'【大事件】':'')+String(i.h||''),b:String(i.b||''),names:(i.names||[]).map(String)})).filter(i=>i.h);
+ if(items.length){n.news=n.news||[];n.news.push({d:ds,items});n.news=n.news.slice(-80)}
+ (r.promiseUpdates||[]).forEach(u=>{const p=(n.activePromises||[]).find(q=>q.id===u.id);if(p&&['done','broken'].includes(u.status)){p.status=u.status;(n.diplomacyLedger=n.diplomacyLedger||[]).push({d:ds,who:p.who,note:`約束「${p.text}」は${u.status==='done'?'履行された':'破られた'}`,used:true})}});
+ n.activePromises=(n.activePromises||[]).filter(q=>q.status==='pending').concat((n.activePromises||[]).filter(q=>q.status!=='pending').slice(-10));
+ (n.diplomacyLedger||[]).forEach(l=>{l.used=true});n.pendingDiplomaticEffects=[];
+ if(n.emp&&['real','semi','puppet'].includes(r.empPower))n.emp.power=r.empPower;if(n.emp&&typeof r.empHandler==='string')n.emp.handler=r.empHandler;
+ const y0=n.y;adv(n,dd);
+ {const gi=[],ix=n.y*12+n.m;n.fired=n.fired||[];
+  HIST.forEach(e=>{if(!n.fired.includes(e.id)&&e.y*12+e.m<=ix){n.fired.push(e.id);
+   for(const c in (e.terr||{}))if(CITIES[c]&&n.terr[c]!=='自軍')n.terr[c]=e.terr[c];
+   (e.arrows||[]).forEach(a=>{if(!n.arrows.some(q=>q.f===a.f&&q.t===a.t))n.arrows.push({...a})});n.arrows=n.arrows.slice(-6);
+   (e.cities||[]).forEach(c=>{if(CITIES[c]&&!n.battles.includes(c))n.battles.push(c)});
+   const hit=(e.cities||[]).filter(c=>n.terr[c]==='自軍').length,R=n.res||(n.res=defRes(n));let imp='';
+   if(hit){const lt=Math.round(R.troops*.06*hit),lf=Math.round(R.food*.08*hit);R.troops=Math.max(0,R.troops-lt);R.food=Math.max(0,R.food-lf);imp=`（自領の${hit}都市が戦火に巻き込まれ、兵${lt}人・兵糧${lf}を失った）`}
+   gi.push({cat:'great',h:'【大事件】'+e.t,b:'早馬・使者の報せ：'+e.b+imp,names:e.names||[]});n.log.push({t:ds,k:'event',s:'🔥 天下大事件：'+e.t})}});
+  if(gi.length){const last=n.news&&n.news[n.news.length-1];if(last&&last.d===ds)last.items.push(...gi);else{n.news=n.news||[];n.news.push({d:ds,items:gi})}}
+  const iss=n.news&&n.news[n.news.length-1];n.greatNow=iss&&iss.d===ds?iss.items.filter(i=>i.cat==='great'):[];
+  n.nu=Math.min(99,(n.nu||0)+items.filter(i=>i.cat!=='great').length);
+  (r.letters||[]).slice(0,3).forEach(l=>{if(!l||!l.text)return;n.letters=n.letters||[];n.letters.push({id:'l'+(n.lseq=(n.lseq||0)+1),d:ds,kind:['sub','enemy','ally'].includes(l.kind)?l.kind:'ally',from:String(l.from||'不明'),text:String(l.text),summary:String(l.summary||l.text).slice(0,40),read:false})});n.letters=(n.letters||[]).slice(-30)}
+
+ if(n.y>y0){migrate(n,y0);const tot=o=>o.st.reduce((a,b)=>a+b,0),nw=[];
+  if(n.life!=='keep')ROSTER.filter(o=>o.d>y0&&o.d<=n.y&&o.name!==n.player).sort((a,b)=>tot(b)-tot(a)).slice(0,3).forEach(o=>{const f=(n.off[o.name]||{}).fac||'在野';nw.push({cat:'man',h:`【訃報】${o.name}、${o.d}年に世を去る`,b:`${f==='自軍'?'我が軍の':f+'の'}${o.name}が${o.d}年、寿命を全うした（享年${o.d-o.b}ごろ）。${f==='自軍'?'軍中に深い悲しみが広がっている。':'各地に衝撃が走った。'}`,names:[]});if(f==='自軍')n.log.push({t:dstr(n),k:'event',s:`自軍の${o.name}が没した`})});
+  ROSTER.filter(o=>o.b+15>y0&&o.b+15<=n.y).sort((a,b)=>tot(b)-tot(a)).slice(0,3).forEach(o=>nw.push({cat:'man',h:`【新星】${o.name}、頭角を現す`,b:`${o.b+15}年ごろ、${(n.off[o.name]||{}).fac||'在野'}の${o.name}が成人し、名を上げ始めた。`,names:[o.name]}));
+  if(nw.length){const last=n.news&&n.news[n.news.length-1];if(last&&last.d===ds)last.items.push(...nw);else{n.news=n.news||[];n.news.push({d:ds,items:nw})}}}
+}
+function localStory(g,t){
+ if(g.emp){const em=localEmp(g,t);if(em)return em}
+ const c=CN.find(x=>t.includes(x));const r={res:{troops:0,food:0},text:'',days:7,rep:{},badges:[],arrows:[],battles:[],terr:{},events:[]};
+ if(c&&/進軍|攻|討|侵/.test(t)){const win=hash(t+g.d)%2===0;r.arrows=[{f:g.loc,t:c,k:'atk'}];r.battles=[c];r.res={troops:win?-300:-700,food:-300};r.rep={wu:3,evil:2};r.text=`${g.loc}より${c}へ軍を進めた。${win?'激戦の末、城を落とし領土に加えた。':'守りは固く、攻めあぐねて兵を引いた。'}`;if(win&&g.terr[c]!=='自軍'){r.terr[c]='自軍';r.badges=[{c,t:'占領'}]}}
+ else if(c&&/移動|向か|巡察|転戦/.test(t)){r.loc=c;r.text=`${c}へ移動し、現地の様子を視察した。`;r.rep={trust:1}}
+ else if(/内政|善政|開墾|民|税/.test(t)){r.res={troops:0,food:300};r.rep={ren:4,trust:2};r.badges=[{c:g.loc,t:'民心+'}];r.text='民を労り内政に励んだ。'+g.loc+'の民は感謝している。'}
+ else if(/守|防|備/.test(t)){r.arrows=[{f:g.loc,t:g.loc,k:'def'}];r.badges=[{c:g.loc,t:'防備+25%'}];r.text='城壁を修復し守りを固めた。'}
+ else if(/調達|買い付け|徴発/.test(t)){r.res={troops:0,food:1500};r.text='支配都市と現地から兵糧を調達した。'}
+ else if(/徴兵|募兵|兵を集/.test(t)){r.res={troops:600,food:0};r.text='兵糧を割いて兵を募り、新兵を訓練に回した。'}
+ else if(/交易|商|貿易/.test(t)){r.res={troops:0,food:800};r.text='商人と取引を行い、兵糧を買い入れた。'}
+ else r.text=`「${t}」を実行した。目立った変化はなかったが、時は静かに流れた。`;
+ if((g.pendingDiplomaticEffects||[]).length)r.text+='\n密談の取り決め（'+g.pendingDiplomaticEffects.map(p=>p.who+'：'+p.note).join('、')+'）が動き出した。';r.text+='（※APIキー未設定のため簡易シミュレーション）';return r}
+function localEmp(g,t){
+ const e=g.emp,R=g.res||{troops:0},rnd=Math.random(),pw={puppet:.35,semi:.6,real:.9}[e.power]??.5;
+ const base={res:{troops:0,food:0},text:'',days:7,rep:{},badges:[],arrows:[],battles:[],terr:{},events:[]},nm=viewOff(g).find(o=>t.includes(o.name));
+ if(/密詔/.test(t)){const to=nm?nm.name:'地方の諸侯',via=e.captive?'侍中':'密使',ok=rnd<(e.captive?.55:.8);
+  base.secretEdicts=[{id:'',to,via,text:t.slice(0,40),status:ok?'arrived':'exposed'}];
+  if(ok){const fr=nm&&CITIES[nm.loc]?nm.loc:g.loc;base.royalists=[{name:to,status:'marching',from:fr,to:g.loc}];base.arrows=[{f:fr,t:g.loc,k:'sup'}];base.text=`${via}が密詔を${to}へ届けた。${to}は勤王の兵を挙げ、都へ向かい始めた。`}
+  else{base.empState={captive:true,by:e.handler||'実権派',where:g.loc,note:'密詔発覚'};base.text=`密詔は${via}ごと露見して押収され、警備が強化された。${to}への牽制も始まった。`}
+  return base}
+ if(e.captive){if(/脱出|抱き込|警備兵|買収/.test(t)){const ok=rnd<.4;base.text=ok?'警備兵の一部を抱き込み、宮城を脱した。':'抱き込みは失敗し、警備が増やされた。';if(ok)base.empState={captive:false};return base}
+  base.text='軟禁下のため、公的な詔勅は実権派に握りつぶされた。';return base}
+ if(/朝議|人事|任免|粛清|離間|公卿|尚書|城門校尉|護軍|兵権|奪還/.test(t)){
+  const ok=rnd<pw;
+  if(ok){const m=Math.round(300+(R.troops||0)*.1);base.res={troops:m,food:0};base.text=`朝議と人事工作が通り、兵権の一部が朝廷側に帰属して、兵数が${m}人増えた。`}
+  else{base.text='工作は露見し、人事は不成立となった。実権派は強く反発した。';
+   if(e.power!=='real'&&rnd>.7){base.empState={captive:true,by:e.handler||'実権派',where:g.loc,note:'政変'};base.majorIncidentReport={title:'政変・宮城封鎖',severity:'critical',location:g.loc,involvedIds:[],detail:`${e.handler||'実権派'}が宮城を封鎖し、皇帝を軟禁した。`,immediateImpact:{troops:-Math.round((R.troops||0)*.3),food:0,terr:{}}}}}
+  return base}
+ return null}
+const splitOrders=t=>{const a=t.split(/[\n、，,]|しつつ|同時に|ながら|並行して/).map(x=>x.trim()).filter(x=>x.length>=3);return a.length?a.slice(0,6):[t]};
+function localStoryMulti(g,t){const os=splitOrders(t),rs=os.map(o=>localStory(g,o));
+ const base={text:'',days:Math.max(...rs.map(x=>x.days)),rep:{},badges:[],arrows:[],battles:[],terr:{},events:[],res:{troops:0,food:0}};
+ rs.forEach(x=>{for(const k in x.rep)base.rep[k]=(base.rep[k]||0)+x.rep[k];if(x.empState)base.empState=x.empState;if(x.secretEdicts)base.secretEdicts=[...(base.secretEdicts||[]),...x.secretEdicts];if(x.royalists)base.royalists=[...(base.royalists||[]),...x.royalists];if(x.majorIncidentReport&&!base.majorIncidentReport)base.majorIncidentReport=x.majorIncidentReport});
+ base.orderReports=rs.map((x,i)=>({orderIndex:i+1,commandText:os[i],resultText:x.text,resourceDelta:x.res,mapDelta:{arrows:x.arrows,loc:x.loc,terr:x.terr,battles:x.battles},involvedIds:[]}));return base}
+function localLetters(g){
+ const L=viewOff(g).filter(o=>act(o,g.y)),own=L.filter(o=>o.fac==='自軍'),foe=L.filter(o=>o.fac!=='自軍'&&o.fac!=='在野'),hos=new Set();
+ g.arrows.forEach(a=>{if(g.terr[a.f]==='自軍'&&g.terr[a.t]!=='自軍')hos.add(g.terr[a.t]);if(g.terr[a.t]==='自軍'&&g.terr[a.f]!=='自軍')hos.add(g.terr[a.f])});
+ const h=hash(dstr(g)),pk=(a,sd)=>a.length?a[hash(dstr(g)+sd)%a.length]:null,out=[],o1=pk(own,'s');
+ if(o1){const T=[`${g.loc}周辺の備えを固め、兵糧の備蓄を増やすべきかと存じます。`,'他勢力の動きが慌ただしくなっております。物見を増やし、備えをお怠りなきよう。','日頃の働きに報いていただければ、兵の士気もいっそう上がりましょう。'],t=T[h%3];out.push({kind:'sub',from:o1.name,text:`${g.lord}様、${t}`,summary:t.slice(0,24)})}
+ const hs=foe.filter(o=>hos.has(o.fac)),o2=pk(hs.length?hs:foe,'f');
+ if(o2){if(hos.has(o2.fac)){const T=['降るなら命だけは保証しよう。意地を張れば、城は火の海になるぞ。','臆したか。野戦に出て、堂々と雌雄を決しようではないか。','兵を引くなら、捕虜の交換に応じてもよい。'],t=T[(h>>>2)%3];out.push({kind:'enemy',from:o2.name,text:`${o2.fac}の${o2.name}より。${t}`,summary:t.slice(0,24)})}
+  else{const T=['共に外敵に当たりたい。兵糧の融通を相談できぬか。','内密に話したいことがある。近く使いを送ってもらえまいか。','北の動きが気になる。援軍の約束を取り付けたい。'],t=T[(h>>>3)%3];out.push({kind:'ally',from:o2.name,text:`${o2.fac}の${o2.name}より。${t}`,summary:t.slice(0,24)})}}
+ return out.slice(0,2)}
+const withLetters=(g,r)=>({...r,letters:localLetters(g)});
+function withNews(g,r){
+ const others=CN.filter(c=>g.terr[c]!=='自軍'),items=[],pick=a=>a[Math.floor(Math.random()*a.length)];
+ r={...r,arrows:[...(r.arrows||[])],terr:{...(r.terr||{})},battles:[...(r.battles||[])]};
+ const offs=viewOff(g).filter(o=>act(o,g.y)&&o.fac!=='自軍'&&o.fac!=='在野');
+ if(others.length>1){const a=pick(others),cand=others.filter(c=>c!==a&&g.terr[c]!==g.terr[a]);
+  if(cand.length){const b=pick(cand),fa=g.terr[a],fall=Math.random()<.4,o=offs.find(x=>x.fac===fa);
+   r.arrows.push({f:a,t:b,k:'atk'});r.battles.push(b);if(fall)r.terr[b]=fa;
+   items.push({cat:'mil',h:`【速報】${fa}軍、${a}より${b}方面へ進軍${fall?'、'+b+'陥落':''}`,b:`${fa}軍は${a}より兵を発し${b}へ迫った。${fall?b+'は一日にして落ち、支配は'+fa+'へ移った。':b+'の守兵は固く、戦線は膠着している。'}${o?o.name+'が軍を率いたと伝わる。':''}`,names:o?[o.name]:[]})}}
+ const o=offs.length?pick(offs):null;if(o)items.push({cat:'man',h:`【人物動向】${o.name}、${o.loc}にて動静`,b:`${o.fac}の${o.name}は${o.loc}にて兵を整え、周囲の動きに目を光らせている。${o.g==='female'?'その手腕は女性ながら周囲も一目置く。':'次の一手に注目が集まる。'}`,names:[o.name]});
+ if(others.length){const c=pick(others);items.push({cat:'int',h:`【政変・噂】${c}の${g.terr[c]}軍にて動揺か`,b:`${c}では兵糧の不足や重税への不満が囁かれ、民の間に不穏な噂が広がっている。`,names:[]})}
+ return{...r,news:items}}
+function localGroup(g,mem,text){
+ const hot=/同盟|協力|連合|進軍|防衛|共に|挙兵/.test(text),grp=(g.groups||[]).find(x=>x.id===g.gsel);
+ const replies=mem.map((o,i)=>{const me=o.g==='female'?'私':'我',t=i===0?(o.loy>=50?`${g.lord}殿の策、${me}は賛成です。「${text.slice(0,14)}」…進めましょう。`:'まず条件を伺いたい。'):(o.fac!==mem[0].fac&&o.fac!=='自軍'?`${mem[0].name}殿の言葉を鵜呑みにはできぬ。${o.fac}の利害も考えねば。`:`${mem[0].name}殿に同意する。${me}も力を貸そう。`);return{who:o.name,t:t+'（※簡易応答）'}});
+ return{replies,memberDelta:mem.map(o=>({name:o.name,loy:hot?2:0})),storySyncNote:hot&&grp?`「${grp.name}」で「${text.slice(0,22)}」が議された`:'',activePromises:[],statAndResourceDelta:{},mapDelta:{}}}
+function localChat(g,o,t){
+ let d=0;if(/褒美|報酬|領地|官職|将軍/.test(t))d+=6;if(/仁|民|義|大義|天下/.test(t))d+=4+Math.round((g.rep.ren-50)/20);if(/脅|殺|滅|裏切/.test(t))d-=8;d+=Math.round((g.rep.trust-50)/25);
+ const loy=o.loy+d,rec=/仕|登用|来て|仲間|従/.test(t)&&loy>=70&&o.fac!=='自軍',al=/同盟|盟|協力/.test(t)&&loy>=60,me=o.g==='female'?'私':'我';
+ return{reply:(rec?'…承知いたしました。この身、お預けいたします。':al?'同盟の件、条件次第で結びましょう。':d>=0?`${me}は${g.lord}殿の${g.rep.ren>60?'仁徳':'力量'}を見極めたい。もう少し聞かせてください。`:'その言葉、聞き捨てなりませぬ。')+'（※簡易応答）',loy:d,outcome:rec?'recruit':al?'alliance':'none',storySyncNote:rec?`${o.name}の仕官を受け入れた`:al?`${o.name}と同盟・協力を約した`:'',activePromises:al?[{text:`${o.name}との同盟協力`,due:'3ヶ月以内',cond:'互いに攻めない'}]:[]}}
+/* ===== 新規ゲーム ===== */
+function newGame(c){
+ const y=c.y,m={春:3,夏:6,秋:9,冬:12}[c.season],terr={};CN.forEach(n=>terr[n]=ownerOf(n,(c.lord==='👑劉禅'&&y>=263)?262:y));
+ const isEmp=c.lord.startsWith('👑'),orig=c.lord==='新興勢力'||c.lord==='👑独自皇帝',dy=c.dyn||'漢',E=isEmp?(c.lord==='👑独自皇帝'?{n:c.name||'無名の天子',d:dy,p:c.pw||'real',h:(c.pw&&c.pw!=='real')?'権臣':'',c:['*'+dy],s:[dy],l:[]}:EMP.find(e=>e.n===c.lord.slice(2)&&y>=e.a&&y<=e.b)):null;
+ const nm=c.lord.startsWith('武:')?c.lord.slice(2):c.lord,isNew=orig,SP=(E||isNew)?null:(c.init||startFor(nm,y)),kd=SP?SP.k:'lord-default',lordish=!SP||kd==='lord'||kd==='lord-default';
+ const set=E?E.s:(isNew?[]:(kd==='off'?(SP.h?[canon(SP.h,y)]:[]):lordish?(LORDS[nm]||[]):[])),lord=E?E.n:(isNew?(c.name||'無名の君主'):nm);
+ let own=E?[...new Set(E.c.flatMap(x=>x[0]==='*'?CN.filter(n=>terr[n]===x.slice(1)):[x]))].filter(n=>CITIES[n]):(SP&&!lordish)?[]:(SP&&SP.oc)?SP.oc.filter(n=>CITIES[n]):CN.filter(n=>set.includes(terr[n]));if(!own.length&&(E||isNew||lordish))own=[E?'洛陽':CN[hash(lord+y)%CN.length]];
+ own.forEach(n=>terr[n]='自軍');const ecap=E?(E.cap||(E.d==='蜀'?'成都':E.d==='呉'?'建業':'洛陽')):null,cap=SP&&SP.c?SP.c:E?(own.includes(ecap)?ecap:own[0]):(own.includes(CAPS[lord])?CAPS[lord]:own[0]);
+ const off={};ROSTER.forEach(o=>{let f=canon(o.lab,y);const cs=CN.filter(n=>ownerOf(n,y)===f);const home=f==='在野'||!cs.length?CN[hash(o.name)%CN.length]:cs[hash(o.name)%cs.length];if(set.includes(f)||(E&&E.l.includes(o.name))||(SP&&SP.r&&SP.r.includes(o.name)))f='自軍';off[o.name]={fac:f,loc:f==='自軍'?(own.length?own:[cap])[hash(o.name)%(own.length||1)]:home,loy:o.loy}});
+ const g={y,m,d:1,lord,lg:isNew?c.gender:((ROSTER.find(r=>r.name===lord)||{}).g==='female'?'female':'male'),player:isNew?null:(E?(ROSTER.some(r=>r.name===E.n)?E.n:null):nm),terr,loc:cap,trail:[cap],arrows:[],battles:[],badges:[],rep:{ren:50,wu:50,evil:10,trust:50},off,chats:{},extra:[],sel:null,spd:'auto',story:[],log:[],news:[],res:null,resd:null,diplomacyLedger:[],activePromises:[],pendingDiplomaticEffects:[],cr:[],pseq:0,groups:[],gsel:null,emp:E?{power:E.p,handler:E.h||'',dyn:E.d}:null,fired:HIST.filter(e=>e.y<y).map(e=>e.id),letters:[],nu:0,greatNow:[],lseq:0,sts:(SP&&SP.s)?{k:kd,s:SP.s}:null};
+ g.res=defRes(g);if(E){const t=g.res.troops,sh={real:1,semi:.6,puppet:.15}[E.p]??.15;g.res.troops=Math.round(t*sh);g.res.food=Math.round(g.res.food*Math.max(.3,sh))}if(SP&&kd!=='lord-default'){g.res.troops=Math.max(1,Math.round(SP.t));g.res.food=Math.max(5,Math.round(SP.f))}const t0=E?`${y}年、${lord}は${cap}にて天子として時代に臨む。実権は「${EMPW[E.p]}」。${E.n==='霊帝'&&y<184?'黄巾の乱前夜の宮廷には、十常侍ら宦官と外戚の何進が並び立ち、盧植・皇甫嵩・朱儁ら名臣と、袁紹・曹操ら若手の朝臣が仕えている。':''}`:(SP&&SP.i?`${y}年、${SP.i}（身分：${SP.s}／所在：${cap}／兵${g.res.troops.toLocaleString()}人）`:`${y}年、${lord}は${cap}にて天下への一歩を踏み出した。`);g.log.push({t:dstr(g),k:'event',s:t0});g.story.push({k:'sys',s:t0+'\n行動を入力してください。'});return g}
+/* ===== UI部品 ===== */
+const Btn=({c='',...p})=><button {...p} className={`px-3 py-1.5 rounded-lg border border-[#5C3A21] bg-[#5C3A21] text-[#F4EBD9] active:opacity-80 disabled:opacity-40 ${c}`}/>;
+const Ghost=({c='',...p})=><button {...p} className={`px-2 py-1 rounded-lg border border-[#5C3A21] bg-[#fbf5e6] active:bg-[#e8d9b8] ${c}`}/>;
+const Bar=({v,c})=><div className="h-1.5 bg-[#dccdaa] rounded"><div style={{width:v+'%',background:c}} className="h-full rounded"/></div>;
+const Modal=({title,onClose,children})=><div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3"><div className="bg-[#F4EBD9] border-2 border-[#5C3A21] rounded-xl w-full max-w-md max-h-[90dvh] overflow-auto p-4"><div className="flex justify-between items-center mb-2"><b className="text-lg">{title}</b><Ghost onClick={onClose}>✕</Ghost></div>{children}</div></div>;
+function Settings({cfg,setCfg,onClose}){
+ const [res,setRes]=useState(''),[b,setB]=useState(false),[show,setShow]=useState(false);
+ const test=async()=>{setB(true);setRes('');try{await api(cfg,'接続テストです。',[{role:'user',content:'「OK」とだけ返してください。'}],20);setRes('✅ 接続に成功しました。')}catch(e){setRes('❌ '+e.message)}setB(false)};
+ return <Modal title="🔑 API設定" onClose={onClose}>
+  <div className="mb-2"><span className={`inline-block text-xs rounded-full px-2 py-0.5 ${cfg.key?'bg-green-200 text-green-900':'bg-red-100 text-red-800'}`}>{cfg.key?'● APIキー接続中':'● 未設定（簡易モードで動作中）'}</span></div>
+  <label className="text-sm">Google AI Studio APIキー（AIza...）</label>
+  <div className="flex gap-1 mb-2"><input type={show?'text':'password'} value={cfg.key} onChange={e=>setCfg({...cfg,key:e.target.value.trim()})} placeholder="AIza..." autoComplete="off" className="flex-1 min-w-0 border border-[#5C3A21] rounded p-2 bg-[#fbf5e6]"/><Ghost onClick={()=>setShow(!show)}>{show?'🙈':'👁'}</Ghost></div>
+  <label className="text-sm">使用モデル</label>
+  <select value={cfg.model} onChange={e=>setCfg({...cfg,model:e.target.value})} className="w-full border border-[#5C3A21] rounded p-2 bg-[#fbf5e6] mb-2">
+   <option value="gemini-4-hydrogen">gemini-4-hydrogen（標準・無料枠対象）</option><option value="gemini-3.8-flash">gemini-3.8-flash（高速・無料枠対象）</option><option value="gemini-3.6-flash">gemini-3.6-flash（高速・無料枠対象）</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（最軽量・無料枠対象）</option></select>
+  <div className="flex gap-2 mb-2"><Btn onClick={test} disabled={b||!cfg.key}>{b?'確認中…':'接続テスト'}</Btn><Ghost onClick={()=>{setCfg({...cfg,key:''});setRes('キーを消去しました。')}}>キー消去</Ghost></div>
+  {res&&<p className="text-sm mb-2">{res}</p>}
+  <p className="text-xs opacity-70">キーはこのブラウザのlocalStorageにだけ保存され、generativelanguage.googleapis.com（Google AI Studio）以外には送信されません。セーブデータ（コピー＆貼り付けを含む）にも含まれません。無料枠には回数・トークンの上限があり、超えるとHTTP 429が表示されます（少し待つか、軽量モデルに切り替えてください）。キーが未設定の間は、簡易シミュレーションで遊べます。</p></Modal>}
+function SaveLoad({G,onLoad,onClose}){
+ const [msg,setMsg]=useState(''),[txt,setTxt]=useState('');
+ const slots=[1,2,3].map(i=>ld('sgs_slot'+i,null));
+ const doSave=i=>setMsg(sv('sgs_slot'+i,G)?`スロット${i}に保存しました。`:'保存できませんでした（localStorage不可）。下の書き出しを使ってください。');
+ const dl=()=>{try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(G)],{type:'application/json'}));a.download=`sangokushi-${G.y}-${G.m}.json`;document.body.appendChild(a);a.click();a.remove();setMsg('ダウンロードを開始しました。')}catch(e){setMsg('ダウンロード不可。コピーを使ってください。')}};
+ const cp=()=>{try{navigator.clipboard.writeText(JSON.stringify(G)).then(()=>setMsg('✅ コピーしました。'),()=>setMsg('コピー不可：テキスト欄から手動でコピーしてください。'))}catch(e){setMsg('コピー不可')}setTxt(JSON.stringify(G))};
+ const imp=t=>{try{const d=JSON.parse(t);if(!d.terr||!d.off)throw 0;onLoad(d)}catch(e){setMsg('読み込めませんでした。保存データを全文貼り付けてください。')}};
+ const file=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>imp(r.result);r.readAsText(f)};
+ return <Modal title="💾 セーブ / ロード" onClose={onClose}>
+  {[1,2,3].map(i=><div key={i} className="flex items-center gap-2 mb-1 text-sm"><span className="w-20">スロット{i}</span><span className="flex-1 text-xs">{slots[i-1]?dstr(slots[i-1])+' '+slots[i-1].lord:'（空）'}</span>{G&&<Ghost onClick={()=>doSave(i)}>保存</Ghost>}<Ghost disabled={!slots[i-1]} onClick={()=>onLoad(slots[i-1])}>読込</Ghost></div>)}
+  <div className="flex items-center gap-2 mb-2 text-sm"><span className="w-20">オート</span><span className="flex-1 text-xs">{ld('sgs_auto',null)?dstr(ld('sgs_auto',null)):'（なし）'}</span><Ghost disabled={!ld('sgs_auto',null)} onClick={()=>onLoad(ld('sgs_auto',null))}>読込</Ghost></div>
+  <hr className="border-[#5C3A21]/40 my-2"/>
+  {G&&<div className="flex gap-2 mb-2"><Btn onClick={dl}>JSONファイル書き出し</Btn><Ghost onClick={cp}>コピー</Ghost></div>}
+  <input type="file" accept=".json,.txt,application/json" onChange={file} className="text-sm mb-2 w-full"/>
+  <textarea value={txt} onChange={e=>setTxt(e.target.value)} rows={3} placeholder="セーブデータを貼り付け" className="w-full border border-[#5C3A21] rounded p-2 bg-[#fbf5e6] text-xs"/>
+  <Btn c="mt-1" onClick={()=>imp(txt)}>貼り付けから復元</Btn>{msg&&<p className="text-sm mt-2">{msg}</p>}</Modal>}
+/* ===== スタート画面 ===== */
+function Start({onStart,openLoad}){
+ const [y,setY]=useState(200),[season,setSeason]=useState('春'),[lord,setLord]=useState('曹操'),[nm,setNm]=useState(''),[gd,setGd]=useState('male'),[dyn,setDyn]=useState('漢'),[pw,setPw]=useState('real');
+ const PRE=[[184,'黄巾の乱'],[190,'反董卓連合'],[197,'群雄割拠'],[200,'官渡の戦い'],[208,'赤壁の戦い'],[220,'三国鼎立'],[234,'五丈原'],[263,'蜀漢滅亡']];
+ const ems=[...new Set(EMP.filter(e=>y>=e.a&&y<=e.b).map(e=>e.n))];
+ const ok=l=>{if(l==='新興勢力'||l==='👑独自皇帝')return true;if(l.startsWith('👑'))return ems.includes(l.slice(2));const nm=l.startsWith('武:')?l.slice(2):l,o=ROSTER.find(r=>r.name===nm);return o&&o.b+15<=y&&y<=o.d};
+ const nm0=lord.startsWith('武:')?lord.slice(2):lord,sp=(lord.startsWith('👑')||lord==='新興勢力')?null:startFor(nm0,y),actO=ROSTER.filter(o=>o.b+15<=y&&y<=o.d);
+ return <div className="p-4 max-w-md mx-auto">
+  <h1 className="text-2xl font-bold text-center my-3">三国志シミュレーター</h1><p className="text-center text-sm mb-3">180年〜280年・完全統合版</p>
+  <div className="border-2 border-[#5C3A21] rounded-xl p-3 bg-[#fbf5e6] mb-3">
+   <b>開始年代</b><div className="flex items-center gap-2 my-1"><input type="range" min="180" max="280" value={y} onChange={e=>setY(+e.target.value)} className="flex-1"/><input type="number" min="180" max="280" value={y} onChange={e=>setY(clamp(e.target.value||180,180,280))} className="w-20 border border-[#5C3A21] rounded p-1 bg-white"/></div>
+   <div className="flex gap-1 mb-2">{['春','夏','秋','冬'].map(s=><Ghost key={s} c={season===s?'!bg-[#5C3A21] !text-[#F4EBD9]':''} onClick={()=>setSeason(s)}>{s}</Ghost>)}</div>
+   <div className="flex flex-wrap gap-1">{PRE.map(([a,n])=><Ghost key={a} c="text-xs" onClick={()=>setY(a)}>{a}年 {n}</Ghost>)}</div></div>
+  <div className="border-2 border-[#5C3A21] rounded-xl p-3 bg-[#fbf5e6] mb-3"><b>プレイヤー勢力</b>
+   <div className="flex flex-wrap gap-1 my-2">{[...Object.keys(LORDS),'新興勢力'].map(l=><Ghost key={l} disabled={!ok(l)} c={(lord===l?'!bg-[#5C3A21] !text-[#F4EBD9] ':'')+(ok(l)?'':'opacity-30')} onClick={()=>setLord(l)}>{l}</Ghost>)}</div>
+   <div className="text-xs mt-1">🧑 武将を選んで始める（部将・在野・放浪の立場もここから）</div><select value={lord.startsWith('武:')?lord:''} onChange={e=>e.target.value&&setLord(e.target.value)} className="w-full border border-[#5C3A21] rounded p-1 bg-white text-sm my-1"><option value="">（武将を選ぶ）</option>{actO.map(o=><option key={o.name} value={'武:'+o.name}>{o.name}（{o.g==='female'?'♀':'♂'}・{canon(o.lab,y)}）</option>)}</select>
+   {sp&&<p className="text-xs p-1.5 rounded bg-[#efe2c4] my-1">📍 {nm0}の{y}年：{sp.k==='lord-default'?'君主として勢力を率いる':`${sp.s}（${{lord:'君主・太守',off:'部将・客将',free:'在野の士',wander:'一人旅・放浪'}[sp.k]}）／所在：${sp.c}／兵 ${sp.t.toLocaleString()}人`}</p>}
+   <div className="text-xs mt-1">👑 皇帝（天子）として始める（その年に在位している皇帝）</div><div className="flex flex-wrap gap-1 my-1">{[...ems.map(n=>'👑'+n),'👑独自皇帝'].map(l=><Ghost key={l} c={lord===l?'!bg-[#5C3A21] !text-[#F4EBD9]':''} onClick={()=>setLord(l)}>{l}</Ghost>)}</div>
+   {(lord==='新興勢力'||lord==='👑独自皇帝')&&<div className="flex gap-2"><input value={nm} onChange={e=>setNm(e.target.value)} placeholder="君主名" className="flex-1 border border-[#5C3A21] rounded p-1 bg-white"/><select value={gd} onChange={e=>setGd(e.target.value)} className="border border-[#5C3A21] rounded p-1 bg-white"><option value="male">♂ 男性</option><option value="female">♀ 女性</option></select></div>}
+   {lord==='👑独自皇帝'&&<div className="flex gap-2 mt-1 text-sm"><select value={dyn} onChange={e=>setDyn(e.target.value)} className="border border-[#5C3A21] rounded p-1 bg-white">{[['漢','漢室'],['魏','魏'],['蜀','蜀漢'],['呉','孫呉'],['晋','晋'],['新興','新興王朝']].map(([a,b])=><option key={a} value={a}>{b}</option>)}</select><select value={pw} onChange={e=>setPw(e.target.value)} className="border border-[#5C3A21] rounded p-1 bg-white"><option value="real">親政（実権あり）</option><option value="semi">半実権</option><option value="puppet">傀儡（権臣に握られる）</option></select></div>}
+   <p className="text-xs opacity-70 mt-1">{y}年に活動していない君主は選べません。</p></div>
+  <Btn c="w-full py-3 text-lg" disabled={!ok(lord)} onClick={()=>onStart({y,season,lord,name:nm,gender:gd,dyn,pw})}>乱世へ踏み出す</Btn>
+  <Ghost c="w-full mt-2" onClick={openLoad}>💾 続きから（ロード）</Ghost></div>}
+/* ===== マップ ===== */
+function govMap(G){
+ const L=viewOff(G).filter(o=>act(o,G.y)&&o.fac!=='在野'),tot=o=>o.st.reduce((a,b)=>a+b,0),gov={},used=new Set();
+ const best=(ow,c)=>L.filter(o=>o.fac===ow&&(!c||o.loc===c)&&!used.has(o.name)).sort((a,b)=>tot(b)-tot(a))[0];
+ CN.forEach(c=>{const o=best(G.terr[c],c);if(o){gov[c]=o.name;used.add(o.name)}});
+ CN.forEach(c=>{if(!gov[c]&&G.terr[c]!=='自軍'){const o=best(G.terr[c]);if(o){gov[c]=o.name;used.add(o.name)}}});
+ CN.forEach(c=>{if(!gov[c]&&G.terr[c]!=='自軍'){const o=L.find(x=>x.name===G.terr[c]&&!used.has(x.name));if(o){gov[c]=o.name;used.add(o.name)}}});
+ gov[G.loc]='★'+G.lord;return gov}
+const TerrLayer=React.memo(({sig})=>{
+ const T=JSON.parse(sig),st=1.8,W=Math.ceil(100/st),H=Math.ceil(85/st),O=[];
+ for(let j=0;j<H;j++){const row=[];for(let i=0;i<W;i++){const x=(i+.5)*st,y=(j+.5)*st;let b=null,bd=1e9;for(const c of CN){const d=Math.hypot(CITIES[c][0]-x,CITIES[c][1]-y);if(d<bd){bd=d;b=c}}row.push(bd<=9?(T[b]||'中立'):null)}O.push(row)}
+ const R=[],B=[];
+ for(let j=0;j<H;j++){let i=0;while(i<W){const o=O[j][i];if(o==null){i++;continue}let k=i;while(k<W&&O[j][k]===o)k++;R.push(<rect key={j+'_'+i} x={i*st} y={j*st} width={(k-i)*st+.02} height={st+.02} fill={fcol(o)} opacity=".5"/>);i=k}}
+ for(let j=0;j<H;j++)for(let i=0;i<W;i++){const o=O[j][i];if(o==null)continue;if(i+1<W&&O[j][i+1]!==o)B.push(<rect key={'v'+j+'_'+i} x={(i+1)*st-.18} y={j*st} width=".36" height={st} fill="#3b2412" opacity=".5"/>);if(j+1<H&&O[j+1][i]!==o)B.push(<rect key={'h'+j+'_'+i} x={i*st} y={(j+1)*st-.18} width={st} height=".36" fill="#3b2412" opacity=".5"/>)}
+ return <g>{R}{B}</g>});
+const ov=(a,b)=>Math.max(0,Math.min(a[0]+a[2],b[0]+b[2])-Math.max(a[0],b[0]))*Math.max(0,Math.min(a[1]+a[3],b[1]+b[3])-Math.max(a[1],b[1]));
+function layoutLabels(G,vb,gv,hl,tip){
+ const lv=vb.w>62?0:vb.w>35?1:2,p=vb.w/100,k=Math.pow(p,.8),fn=3*k,r=2.4*Math.pow(p,.6),pad=.6*k;
+ const forced=c=>c===G.loc||c===tip||G.battles.includes(c)||(hl&&G.terr[c]===hl);
+ const vis=c=>{const t=CT[c],[cx,cy]=CITIES[c];if(cx<vb.x-3||cx>vb.x+vb.w+3||cy<vb.y-3||cy>vb.y+vb.h+3)return false;return forced(c)||lv===2||(lv===1&&t.tier<=2)||(lv===0&&(t.tier===1||t.pass))};
+ const L=CN.filter(vis).sort((a,b)=>(forced(b)?1:0)-(forced(a)?1:0)||CT[a].tier-CT[b].tier);
+ const dots=CN.map(c=>[CITIES[c][0]-r,CITIES[c][1]-r,2*r,2*r]),placed=[],out=[];
+ L.forEach(c=>{const [x,y]=CITIES[c],ow=G.terr[c]||'中立',t=CT[c],f=forced(c),g1=gv[c],own=!!g1&&g1.startsWith('★');
+  const l1=(c===G.loc?'📍':'')+c+(lv>=1||f?'・'+ow:''),l2=(lv>=2||(lv>=1&&t.tier<=2)||f)?(g1?(own?g1:'👤'+g1):'（太守不在）'):null;
+  const w=Math.max(l1.length*fn,l2?(l2.length+1)*fn:0)+fn*1.5,h=fn*1.5+(l2?fn*1.45:0);
+  const cand=[[x+r+pad,y-h/2],[x-r-pad-w,y-h/2],[x-w/2,y+r+pad],[x-w/2,y-r-pad-h]].map(([bx,by])=>{const cx=Math.max(vb.x+.3*k,Math.min(vb.x+vb.w-w-.3*k,bx)),cy=Math.max(vb.y+.3*k,Math.min(vb.y+vb.h-h-.3*k,by)),R=[cx,cy,w,h];let sc=Math.abs(cx-bx)+Math.abs(cy-by);placed.forEach(q=>{sc+=ov(R,q)*4});dots.forEach((q,i)=>{if(CN[i]!==c)sc+=ov(R,q)*2});return{bx:cx,by:cy,sc,R}}).sort((a,b)=>a.sc-b.sc)[0];
+  if(f||cand.sc<w*h*.3){placed.push(cand.R);out.push({c,bx:cand.bx,by:cand.by,w,h,l1,l2,ow,own,g1,fn})}});
+ return out}
+function MapView({G,onTalk}){
+ const [vb,setVb]=useState({x:0,y:0,w:100,h:85}),[hl,setHl]=useState(null),[tip,setTip]=useState(null),dr=useRef(null);
+ const fit=(x,y,w)=>{const h=w*.85;return{x:Math.max(0,Math.min(100-w,x)),y:Math.max(0,Math.min(85-h,y)),w,h}};
+ const zoom=q=>setVb(v=>{const w=Math.min(100,Math.max(25,v.w*q));return fit(v.x+(v.w-w)/2,v.y+(v.h-w*.85)/2,w)});
+ const focus=()=>{const [cx,cy]=CITIES[G.loc]||[50,40];setVb(fit(cx-20,cy-17,40))};
+ const down=e=>{dr.current={x:e.clientX,y:e.clientY,v:vb}};
+ const move=e=>{const d=dr.current;if(!d)return;const r=e.currentTarget.getBoundingClientRect();setVb(fit(d.v.x-(e.clientX-d.x)*d.v.w/r.width,d.v.y-(e.clientY-d.y)*d.v.h/r.height,d.v.w))};
+ const AC={atk:'#c0392b',def:'#2a6fb5',sup:'#d4a017'};const [lx,ly]=CITIES[G.loc]||[50,40],gv=govMap(G),p=vb.w/100,k=Math.pow(p,.8),r=2.4*Math.pow(p,.6),sw=Math.pow(p,.6);
+ const labels=layoutLabels(G,vb,gv,hl,tip),cnt={};CN.forEach(c=>{const o=G.terr[c]||'中立';cnt[o]=(cnt[o]||0)+1});
+ return <div className="relative h-full bg-[#ecdcb8] border-b-2 border-[#5C3A21]">
+  <svg viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} className="w-full h-full" onPointerDown={down} onPointerMove={move} onPointerUp={()=>dr.current=null} onPointerLeave={()=>dr.current=null} onClick={()=>setTip(null)}>
+   <defs>{Object.entries(AC).map(([q,c])=><marker key={q} id={'m'+q} markerWidth="4" markerHeight="4" refX="3" refY="2" orient="auto"><path d="M0 0L4 2L0 4z" fill={c}/></marker>)}</defs>
+   <TerrLayer sig={JSON.stringify(G.terr)}/>
+   <path d="M10 26Q40 20 62 28T92 34" fill="none" stroke="#a9c3c9" strokeWidth="1.2" opacity=".8"/><path d="M14 52Q40 46 60 56T94 62" fill="none" stroke="#a9c3c9" strokeWidth="1.2" opacity=".8"/>
+   <polyline points={G.trail.filter(c=>CITIES[c]).map(c=>CITIES[c].join(',')).join(' ')} fill="none" stroke="#3b2412" strokeWidth={.7*sw} strokeDasharray="1.5 1"/>
+   {G.arrows.filter(a=>CITIES[a.f]&&CITIES[a.t]&&a.f!==a.t).map((a,i)=>{const [fx,fy]=CITIES[a.f],[tx,ty]=CITIES[a.t],q=a.k||'atk';return <path key={'a'+i} d={`M${fx} ${fy}Q${(fx+tx)/2} ${(fy+ty)/2-7*sw} ${tx} ${ty}`} fill="none" stroke={AC[q]||AC.atk} strokeWidth={1.6*sw} markerEnd={`url(#m${AC[q]?q:'atk'})`}/>})}
+   {CN.map(c=>{const [x,y]=CITIES[c],ow=G.terr[c]||'中立',dim=hl&&ow!==hl,col=fcol(ow);return <g key={c} opacity={dim?.35:1} onClick={e=>{e.stopPropagation();setTip(tip===c?null:c)}} style={{cursor:'pointer'}}><circle cx={x} cy={y} r={r*1.8} fill="transparent"/>{hl&&ow===hl&&<circle cx={x} cy={y} r={r*2} fill="none" stroke={col} strokeWidth={.8*sw}/>}
+    {CT[c].pass?<path d={`M${x} ${y-r*1.4}L${x+r*1.4} ${y}L${x} ${y+r*1.4}L${x-r*1.4} ${y}Z`} fill={col} stroke="#2b1a0c" strokeWidth={.5*sw}/>:<circle cx={x} cy={y} r={r} fill={col} stroke="#2b1a0c" strokeWidth={.5*sw}/>}</g>})}
+   {labels.map(b=><g key={'l'+b.c} onClick={e=>{if(b.g1&&!b.own){e.stopPropagation();onTalk(b.g1)}}} style={{cursor:b.g1&&!b.own?'pointer':'default'}} opacity={hl&&b.ow!==hl?.45:1}>
+    <rect x={b.bx} y={b.by} width={b.w} height={b.h} rx={.5*b.fn} fill="#fbf5e6" opacity=".93" stroke="#5C3A21" strokeWidth={.25*sw}/><rect x={b.bx} y={b.by} width={b.fn*.5} height={b.h} rx={.25*b.fn} fill={fcol(b.ow)}/>
+    <text x={b.bx+b.fn*.8} y={b.by+b.fn*1.12} fontSize={b.fn} fill="#3b2412" fontWeight="bold" stroke="#fbf5e6" strokeWidth={.15*b.fn} paintOrder="stroke">{b.l1}</text>
+    {b.l2&&<g><rect x={b.bx+b.fn*.6} y={b.by+b.fn*1.5} width={b.w-b.fn*.75} height={b.fn*1.3} rx={.3*b.fn} fill={b.own?'#E0A800':'#efe2c4'}/><text x={b.bx+b.fn*.8} y={b.by+b.fn*2.45} fontSize={b.fn*.95} fill={b.g1?'#7a1f1f':'#8a7a60'} fontWeight="bold">{b.l2}</text></g>}</g>)}
+   {G.battles.filter(c=>CITIES[c]).map(c=><text key={'b'+c} x={CITIES[c][0]-r*2.2} y={CITIES[c][1]-r*.6} fontSize={4.5*k+1}>⚔️</text>)}
+   <circle className="animate-pulse" cx={lx} cy={ly} r={r*2.7} fill="#ffd24a" opacity=".4"/><circle cx={lx} cy={ly} r={r*2.1} fill="none" stroke="#ffffff" strokeWidth={1.6*sw}/><circle cx={lx} cy={ly} r={r*2.1} fill="none" stroke="#1a0f06" strokeWidth={.6*sw}/>
+  </svg>
+  <div className="absolute right-2 top-2 flex flex-col gap-1"><Ghost onClick={()=>zoom(.7)}>＋</Ghost><Ghost onClick={()=>zoom(1.4)}>－</Ghost><Ghost onClick={focus} c="text-xs">📍自軍へ</Ghost></div>
+  <div className="absolute left-2 bottom-2 right-14 flex flex-wrap gap-x-1.5 gap-y-0.5 text-[10px] max-h-14 overflow-auto bg-[#fbf5e6]/92 border border-[#5C3A21] rounded px-1.5 py-0.5">{Object.entries(cnt).sort((a,b)=>b[1]-a[1]).map(([f,n])=><button key={f} onClick={()=>setHl(hl===f?null:f)} className={`rounded px-1 ${hl===f?'bg-[#5C3A21] text-[#F4EBD9]':''}`}><span className="inline-block w-2.5 h-2.5 rounded-sm align-middle border border-black/40" style={{background:fcol(f)}}/> {f}({n})</button>)}</div>
+  <div className="absolute left-2 top-2 text-xs bg-[#fbf5e6]/90 border border-[#5C3A21] rounded px-2 py-1">{dstr(G)}　{G.emp?'👑':''}{G.lord}{G.sts&&G.sts.s?<span className="opacity-70">［{G.sts.s}］</span>:null}{G.emp?`（${({real:'親政',semi:'半実権',puppet:'傀儡'})[G.emp.power]}${G.emp.captive?'・🔒軟禁中':''}）`:''}</div></div>}
+/* ===== タブ ===== */
+const CAT={great:['【大事件】','#a31f1f'],mil:['⚔️ 軍事・進軍','#c0504d'],dip:['🤝 外交・同盟','#4f9a62'],man:['👤 武将動向','#4a6fa5'],int:['📜 内政・異変','#8a6b3d']};
+function NewsCard({issue,G,onName,title}){
+ const known=viewOff(G).map(o=>o.name);
+ const link=(t,names,it)=>{if(!names.length)return t;const re=new RegExp('('+names.map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')','g');return t.split(re).map((p,i)=>i%2?<button key={i} onClick={()=>onName(p,it)} className="underline font-bold text-[#8a2b2b]">{p}</button>:p)};
+ return <div className="border-2 border-[#5C3A21] rounded-lg bg-[#fbf5e6] mb-2"><div className="bg-[#5C3A21] text-[#F4EBD9] px-2 py-1 text-sm font-bold">{title||'📰 今期の天下情勢（他勢力・武将の動向）'}　<span className="text-xs font-normal">{issue.d}</span></div>
+ {issue.items.map((it,i)=>{const names=known.filter(n=>(it.h+it.b).includes(n)||(it.names||[]).includes(n)).sort((a,b)=>b.length-a.length),[cl,col]=CAT[it.cat]||CAT.int;
+  return <div key={i} className="p-2 border-t border-[#5C3A21]/30"><span className="text-[10px] text-white rounded px-1.5 py-0.5" style={{background:col}}>{cl}</span><div className="font-bold text-sm mt-1">{link(it.h,names,it)}</div><div className="text-xs mt-0.5">{link(it.b,names,it)}</div>
+  {names.length>0&&<div className="mt-1 flex flex-wrap gap-1">{names.map(n=><button key={n} onClick={()=>onName(n,it)} className="text-[10px] border border-[#5C3A21] rounded-full px-2 bg-[#F4EBD9]">💬 {n}</button>)}</div>}</div>})}</div>}
+function ResBar({G}){const R=G.res||defRes(G),d=G.resd||{};
+ return <div className="flex shrink-0 bg-[#5C3A21] text-[#F4EBD9] border-b-2 border-[#3b2412]">{[['⚔️','兵数','troops','人'],['🌾','食料','food','']].map(([ic,n,k,u])=><div key={k} className="flex-1 text-center py-1"><div className="text-[10px] opacity-80">{ic} {n}{k==='food'?monthsLbl(R):''}</div><div className="font-bold text-base leading-tight">{(R[k]||0).toLocaleString()}{u}</div><div className={`text-[10px] h-3 ${d[k]>0?'text-green-300':d[k]<0?'text-red-300':'opacity-0'}`}>{d[k]>0?'+':''}{d[k]||0}</div></div>)}</div>}
+function Chips({R,names,G,onGo,onGrp,terr}){const all=viewOff(G).map(x=>x.name),ch=[['⚔️','troops'],['🌾','food']].filter(([,k])=>+R[k]);
+ return (ch.length||names.length||Object.keys(terr||{}).length)?<div className="px-2 pb-2 flex flex-wrap gap-1 text-[11px]">{ch.map(([ic,k])=><span key={k} className={`rounded px-1.5 ${R[k]>0?'bg-green-200':'bg-red-200'}`}>{ic}{R[k]>0?'+':''}{R[k]}</span>)}{Object.entries(terr||{}).map(([c,f])=><span key={c} className="rounded px-1.5 bg-[#e8d9b8]">🗺 {c}→{f}</span>)}
+  {names.filter(n=>all.includes(n)).map(n=><span key={n} className="inline-flex"><button onClick={()=>onGo(n)} className="border border-[#5C3A21] rounded-l-full px-2 bg-[#F4EBD9]">💬 {n}</button>{(G.groups||[]).some(q=>q.members.includes(n))&&<button onClick={()=>onGrp(n)} className="border border-l-0 border-[#5C3A21] rounded-r-full px-1.5 bg-[#F4EBD9]">👥</button>}</span>)}</div>:null}
+function OrderCard({o,G,onGo,onGrp}){return <div className="border border-[#5C3A21]/60 rounded-lg bg-[#fbf5e6] mb-2"><div className="px-2 py-1 bg-[#e8d9b8] text-xs font-bold">📋 命令{o.orderIndex}　{o.commandText}</div><div className="p-2 text-sm whitespace-pre-wrap">{o.resultText}</div><Chips R={o.resourceDelta||{}} names={o.involvedIds||[]} G={G} onGo={onGo} onGrp={onGrp}/></div>}
+function IncidentCard({i,G,onGo,onGrp}){const c=i.severity==='critical';return <div className={`border-2 rounded-lg mb-2 ${c?'border-red-700 bg-red-50':'border-[#c9962b] bg-[#fff6e0]'}`}><div className="px-2 py-1 font-bold text-sm text-white" style={{background:c?'#a31f1f':'#b8791a'}}>🚨 緊急追加報告：{i.title} <span className="text-[10px] font-normal">{i.location}／{c?'最重要':'重大'}</span></div><div className="p-2 text-sm whitespace-pre-wrap">{i.detail}</div><Chips R={i.immediateImpact||{}} terr={(i.immediateImpact||{}).terr} names={i.involvedIds||[]} G={G} onGo={onGo} onGrp={onGrp}/></div>}
+function GreatBanners({G,onName}){const gi=G.greatNow||[],known=viewOff(G).map(o=>o.name);
+ return <div>{gi.map((it,i)=>{const names=known.filter(n=>(it.h+it.b).includes(n)||(it.names||[]).includes(n)).slice(0,6);return <div key={i} className="rounded-lg mb-2 border-2 border-red-700 bg-[#fff3d6]"><div className="px-2.5 py-1.5 text-white text-sm font-bold" style={{background:'linear-gradient(90deg,#8f1d12,#b8860b)'}}>🔥 {it.h}</div><div className="p-2.5 text-sm whitespace-pre-wrap">{it.b}</div>{names.length>0&&<div className="px-2.5 pb-2.5 flex flex-wrap gap-1">{names.map(n=><button key={n} onClick={()=>onName(n,it)} className="text-xs border border-[#5C3A21] rounded-full px-2.5 py-1 bg-[#F4EBD9]">💬 {n}</button>)}</div>}</div>})}</div>}
+function InfoSections({G,onName,onReadNews,onReadLetter}){
+ const [nw,setNw]=useState(false),[lt,setLt]=useState(false),[oi,setOi]=useState({});
+ const issue=(G.news||[]).slice(-1)[0],items=issue?issue.items.filter(i=>i.cat!=='great'):[],all=G.letters||[],letters=all.slice(-8).reverse(),nu=G.nu||0,lu=all.filter(l=>!l.read).length,known=viewOff(G).map(o=>o.name);
+ return <div className="mb-2"><div className="flex gap-1.5">
+  <button onClick={()=>{setNw(!nw);setLt(false);if(!nw&&nu>0)onReadNews()}} className="flex-1 min-w-0 flex items-center justify-between gap-1 rounded-lg border-2 border-[#7a6a55] bg-[#fbf5e6] px-2.5 py-3 text-sm font-bold"><span className="truncate">{nw?'▾':'▸'} 天下の動向</span><span className={`shrink-0 rounded-full px-2 text-xs text-white ${nu>0?'bg-red-600':'bg-[#9a8b75]'}`}>({nu>0?nu:items.length})</span></button>
+  <button onClick={()=>{setLt(!lt);setNw(false)}} className="flex-1 min-w-0 flex items-center justify-between gap-1 rounded-lg border-2 border-[#2B5B84] bg-[#fbf5e6] px-2.5 py-3 text-sm font-bold"><span className="truncate">{lt?'▾':'▸'} 届いた書簡</span><span className={`shrink-0 rounded-full px-2 text-xs text-white ${lu>0?'bg-red-600':'bg-[#9a8b75]'}`}>({lu>0?lu:all.length})</span></button></div>
+  {nw&&<div className="mt-1.5 space-y-1.5">{items.map((it,i)=>{const k='n'+i,op=oi[k],names=known.filter(n=>(it.h+it.b).includes(n)||(it.names||[]).includes(n));
+   return <div key={i} className="border border-[#7a6a55]/60 rounded-lg bg-[#fbf5e6]"><button onClick={()=>setOi({...oi,[k]:!op})} className="w-full text-left px-2.5 py-3"><span className="text-[10px] text-white rounded px-1.5 py-0.5 bg-[#7a6a55]">【情勢】</span> <b className="text-sm">{it.h}</b>{!op&&<div className="text-xs opacity-70 mt-0.5">{it.b.slice(0,34)}{it.b.length>34?'…':''}</div>}</button>
+   {op&&<div className="px-2.5 pb-2.5 text-sm">{it.b}{names.length>0&&<div className="mt-1.5 flex flex-wrap gap-1">{names.map(n=><button key={n} onClick={()=>onName(n,it)} className="text-xs border border-[#5C3A21] rounded-full px-2.5 py-1 bg-[#F4EBD9]">💬 {n}</button>)}</div>}</div>}</div>})}{!items.length&&<p className="text-xs opacity-60 px-1">今期の報告はありません。</p>}</div>}
+  {lt&&<div className="mt-1.5 space-y-1.5">{letters.map(l=>{const [bd,col]=LK[l.kind]||LK.ally,op=oi[l.id],ok=known.includes(l.from);
+   return <div key={l.id} className="border-2 rounded-lg bg-[#fbf5e6]" style={{borderColor:col}}><button onClick={()=>{setOi({...oi,[l.id]:!op});if(!l.read)onReadLetter(l.id)}} className="w-full text-left px-2.5 py-3"><span className="text-[10px] text-white rounded px-1.5 py-0.5" style={{background:col}}>{bd}</span> <b className="text-sm">{l.from}</b>{!l.read&&<span className="ml-1 text-red-600 text-xs">●未読</span>}{!op&&<div className="text-xs opacity-70 mt-0.5">{l.summary}</div>}</button>
+   {op&&<div className="px-2.5 pb-2.5"><div className="text-sm whitespace-pre-wrap">{l.text}</div>{ok?<button onClick={()=>onName(l.from,{h:l.summary||'書簡',b:l.text})} className="mt-2 w-full rounded-lg bg-[#5C3A21] text-[#F4EBD9] py-3 text-sm font-bold">この相手と話す（外交チャットを開く）</button>:<p className="mt-1 text-xs opacity-60">（この差出人とは直接チャットできません）</p>}</div>}</div>})}{!letters.length&&<p className="text-xs opacity-60 px-1">届いた書簡はありません。</p>}</div>}</div>}
+function StoryTab({G,busy,err,onAct,onName,onGo,onGrp,onReadNews,onReadLetter}){
+ const [po,setPo]=useState(false),[lo,setLo]=useState(false);
+ const [t,setT]=useState('');const ref=useRef(null);useEffect(()=>{ref.current&&(ref.current.scrollTop=ref.current.scrollHeight)},[G.story.length,busy]);
+ const mk=G.story.map((x,i)=>x.k==='act'||x.k==='event'?i:-1).filter(i=>i>=0),shown=G.story.slice(mk.length>4?mk[mk.length-4]:0);
+ const QA=[...(G.emp?['朝議を招集する','詔勅を発し重臣の官職を任免する','改元を宣言する','遷都を検討する','諸侯を冊封する']:[]),'内政に励み民を労る','兵糧を調達する','兵を徴兵する','兵を訓練する','城の守りを固める','在野の人材を探す','近隣へ使者を送り同盟を打診する',`${CN.find(c=>G.terr[c]!=='自軍')||'洛陽'}へ進軍する`];
+ const go=()=>{if(t.trim()){onAct(t.trim());setT('');setPo(false);setLo(false)}};
+ return <div className="flex flex-col h-full"><div ref={ref} className="flex-1 overflow-auto p-2">
+  <div className="text-[10px] opacity-60 text-center mb-1">直近4回分の行動のみ表示（全記録は🕒時間タブ）</div>{shown.map((s,i)=>(s.incident||(s.reports&&s.reports.length))?<div key={i}>{s.incident&&i===shown.length-1&&<IncidentCard i={s.incident} G={G} onGo={onGo} onGrp={onGrp}/>}{s.s&&<div className="mb-2 p-2 rounded-lg bg-[#fbf5e6] border border-[#5C3A21]/40 text-xs whitespace-pre-wrap">📜 全体の情勢：{s.s}</div>}{(s.reports||[]).map((o,j)=><OrderCard key={j} o={o} G={G} onGo={onGo} onGrp={onGrp}/>)}</div>:<div key={i} className={`mb-2 p-2 rounded-lg whitespace-pre-wrap text-sm ${s.k==='act'?'bg-[#5C3A21] text-[#F4EBD9] ml-8':'bg-[#fbf5e6] border border-[#5C3A21]/40'}`}>{s.s}</div>)}
+  <GreatBanners G={G} onName={onName}/><InfoSections key={(G.news||[]).length+'-'+(G.letters||[]).length} G={G} onName={onName} onReadNews={onReadNews} onReadLetter={onReadLetter}/>
+  {busy&&<div className="text-sm opacity-70 animate-pulse p-2">天下が動いています…</div>}{err&&<div className="text-sm bg-red-100 border border-red-400 rounded p-2">{err}</div>}</div>
+  <div className="p-2 border-t border-[#5C3A21]/40">{((G.activePromises||[]).length>0||(G.diplomacyLedger||[]).length>0)&&<div className="mb-1"><div className="flex gap-1">
+  {(G.activePromises||[]).length>0&&<button onClick={()=>{setPo(!po);setLo(false)}} className="flex-1 min-w-0 flex items-center justify-between gap-1 text-[11px] border border-[#5C3A21]/50 rounded px-2 py-0.5 bg-[#fbf5e6]"><span className="truncate">{po?'▾':'▸'} 履行待ち</span><span className="shrink-0 bg-[#5C3A21] text-[#F4EBD9] rounded-full px-2 text-[10px]">{(G.activePromises||[]).filter(p=>p.status==='pending').length}件</span></button>}
+  {(G.diplomacyLedger||[]).length>0&&<button onClick={()=>{setLo(!lo);setPo(false)}} className="flex-1 min-w-0 flex items-center justify-between gap-1 text-[11px] border border-[#5C3A21]/50 rounded px-2 py-0.5 bg-[#fbf5e6]"><span className="truncate">{lo?'▾':'▸'} チャット内容の反映</span><span className="shrink-0 bg-[#5C3A21] text-[#F4EBD9] rounded-full px-2 text-[10px]">{(G.diplomacyLedger||[]).length}件</span></button>}</div>
+  {po&&<div className="mt-1 max-h-28 overflow-auto border border-[#5C3A21]/30 rounded bg-[#fbf5e6] text-[11px]">{[...(G.activePromises||[])].sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1)).map(p=><div key={p.id} className="px-2 py-1 border-b border-[#5C3A21]/15"><b>{p.who}</b>　{p.text}<div className="opacity-70">期限:{p.due||'未定'}／{p.cond?'条件:'+p.cond+'／':''}{p.status==='pending'?'⏳履行待ち':p.status==='done'?'✅履行済み':'❌破棄'}</div></div>)}</div>}
+  {lo&&<div className="mt-1 max-h-28 overflow-auto border border-[#5C3A21]/30 rounded bg-[#fbf5e6] text-[11px]">{[...(G.diplomacyLedger||[])].reverse().map((l,i)=><div key={i} className="px-2 py-1 border-b border-[#5C3A21]/15"><span className="opacity-60">{l.d}</span>　<b>{l.who}</b>：{l.note} {l.used?'✓反映済み':'…次の進行で反映'}</div>)}</div>}</div>}
+  <details className="mb-1"><summary className="text-[10px] opacity-60 cursor-pointer">💡 行動のヒント（自由に記述して構いません）</summary><div className="flex gap-1 overflow-x-auto pb-1">{QA.map(q=><Ghost key={q} c="whitespace-nowrap text-xs" onClick={()=>setT(q)}>{q}</Ghost>)}</div></details>
+  <div className="flex gap-1"><input value={t} onChange={e=>setT(e.target.value)} onKeyDown={e=>e.key==='Enter'&&go()} placeholder="このターンの行動を自由に記述（補給線・諜報・離間工作・複数方面の外交も可）" className="flex-1 border border-[#5C3A21] rounded p-2 bg-[#fbf5e6]"/><Btn disabled={busy} onClick={go}>実行</Btn></div></div></div>}
+function OneChat({G,cfg,busy,onSend,onFind}){
+ const [t,setT]=useState('');const ref=useRef(null);const o=G.sel&&viewOff(G).find(x=>x.name===G.sel);const msgs=(G.chats[G.sel]||[]);
+ useEffect(()=>{ref.current&&(ref.current.scrollTop=ref.current.scrollHeight)},[msgs.length,busy,G.sel]);
+ const names=Object.keys(G.chats);
+ return <div className="flex flex-col h-full"><div className="p-2 flex gap-1 overflow-x-auto border-b border-[#5C3A21]/40"><Btn c="whitespace-nowrap text-xs" disabled={busy} onClick={onFind}>＋ 新しいチャット / 人材探索</Btn>{names.map(n=><Ghost key={n} c={`whitespace-nowrap text-xs ${n===G.sel?'!bg-[#5C3A21] !text-[#F4EBD9]':''}`} onClick={()=>onSend(null,n)}>{n}</Ghost>)}</div>
+  {!o?<p className="p-4 text-sm opacity-70">「👥 武将」タブから人物を選ぶか、上のボタンで人材を探索して交渉を始めましょう。</p>:<>
+  <div className="p-2 border-b border-[#5C3A21]/40 text-sm"><b>{o.name}</b> <span className={o.g==='female'?'text-[#b5546a]':'text-[#4a6fa5]'}>{o.g==='female'?'♀':'♂'}</span>　{o.fac}・{o.loc}　忠誠{o.loy}<Bar v={o.loy} c="#8a6b3d"/></div>
+  <div ref={ref} className="flex-1 overflow-auto p-2">{msgs.map((m,i)=><div key={i} className={`mb-2 flex ${m.r==='u'?'justify-end':''}`}><div className={`max-w-[80%] p-2 rounded-xl text-sm whitespace-pre-wrap ${m.r==='u'?'bg-[#5C3A21] text-[#F4EBD9]':m.r==='s'?'bg-[#E0A800]/30 text-xs':'bg-[#fbf5e6] border border-[#5C3A21]/40'}`}>{m.t}</div></div>)}{busy&&<div className="text-sm opacity-70 animate-pulse">…</div>}</div>
+  <div className="p-2 flex gap-1 border-t border-[#5C3A21]/40"><input value={t} onChange={e=>setT(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&t.trim()){onSend(t.trim());setT('')}}} placeholder="登用・同盟・交易・離間など自由に交渉" className="flex-1 border border-[#5C3A21] rounded p-2 bg-[#fbf5e6]"/><Btn disabled={busy} onClick={()=>{if(t.trim()){onSend(t.trim());setT('')}}}>送信</Btn></div></>}</div>}
+function ChatTab(p){const [mode,setMode]=useState(p.G.cmode||'one');useEffect(()=>{if(p.G.cmode)p.mut(n=>{n.cmode=null})},[]);
+ return <div className="flex flex-col h-full"><div className="flex gap-1 p-1 bg-[#e8d9b8] shrink-0">{[['one','👤 1対1'],['grp','👥 グループ（軍議・密談）']].map(([k,t])=><Ghost key={k} c={`flex-1 text-xs ${mode===k?'!bg-[#5C3A21] !text-[#F4EBD9]':''}`} onClick={()=>setMode(k)}>{t}</Ghost>)}</div><div className="flex-1 min-h-0">{mode==='one'?<OneChat {...p}/>:<GroupChat {...p}/>}</div></div>}
+function Picker({G,sel,onToggle,exclude=[]}){
+ const [q,setQ]=useState('');
+ const L=viewOff(G).filter(o=>act(o,G.y)&&!exclude.includes(o.name)&&(!q||(o.name+o.fac+o.loc+o.tag).includes(q))).slice(0,60);
+ return <div><input value={q} onChange={e=>setQ(e.target.value)} placeholder="名前・所属・地方で検索" className="w-full border border-[#5C3A21] rounded p-1 bg-white text-sm mb-1"/>
+  <div className="max-h-36 overflow-auto border border-[#5C3A21]/40 rounded bg-white">{L.map(o=>{const on=sel.includes(o.name);return <div key={o.name} onClick={()=>onToggle(o.name)} className={`px-2 py-1 text-sm flex justify-between cursor-pointer ${on?'bg-[#E0A800]/40':''}`}><span>{on?'☑':'☐'} {o.name} <span className={o.g==='female'?'text-[#b5546a]':'text-[#4a6fa5]'}>{o.g==='female'?'♀':'♂'}</span></span><span className="text-xs opacity-70">{o.fac}・{o.loc}</span></div>})}</div></div>}
+function GroupChat({G,busy,mut,onGSend}){
+ const [cf,setCf]=useState(null),[ad,setAd]=useState(null),[t,setT]=useState(''),[ms,setMs]=useState(''),[sm,setSm]=useState(null);const ref=useRef(null);
+ const groups=G.groups||[],grp=groups.find(x=>x.id===G.gsel),all=viewOff(G),mo=n=>all.find(x=>x.name===n);
+ useEffect(()=>{ref.current&&(ref.current.scrollTop=ref.current.scrollHeight)},[grp&&grp.msgs.length,busy,G.gsel]);
+ const tg=(set,max)=>n=>set(p=>({...p,sel:p.sel.includes(n)?p.sel.filter(x=>x!==n):p.sel.length<max?[...p.sel,n]:p.sel}));
+ const create=()=>{const m=cf.sel,os=m.map(n=>mo(n)).filter(Boolean),same=os.length&&os.every(o=>o.loc===os[0].loc),name=cf.name.trim()||(same?os[0].loc+'軍議':m.slice(0,2).join('・')+'会談');
+  mut(n=>{n.groups=n.groups||[];const id='g'+Date.now();n.groups.push({id,name,members:m,msgs:[{r:'s',t:'📜 「'+name+'」を開いた。参加：'+m.join('・')}],lastAt:Date.now()});n.gsel=id});setCf(null)};
+ const kick=n=>{if(grp.members.length<=2){setMs('メンバーは2名以上必要です。解散するには🚪を使ってください。');return}setMs('');setSm(null);mut(x=>{const q=x.groups.find(y=>y.id===grp.id);q.members=q.members.filter(m=>m!==n);q.msgs.push({r:'s',t:'📜 '+n+'を退室させた。'})})};
+ const add=()=>{mut(x=>{const q=x.groups.find(y=>y.id===grp.id);ad.sel.forEach(n=>{if(!q.members.includes(n)&&q.members.length<6)q.members.push(n)});q.msgs.push({r:'s',t:'📜 '+ad.sel.join('・')+'が参加した。'})});setAd(null)};
+ const send=()=>{if(t.trim()){onGSend(t.trim());setT('')}};
+ return <div className="flex flex-col h-full min-h-0">
+  <div className="px-1 py-1 flex gap-1 overflow-x-auto border-b border-[#5C3A21]/40 shrink-0 items-center"><Btn c="whitespace-nowrap text-xs !py-1" onClick={()=>setCf({sel:[],name:''})}>＋作成</Btn>{groups.map(x=><Ghost key={x.id} c={`whitespace-nowrap text-xs !py-0.5 ${x.id===G.gsel?'!bg-[#5C3A21] !text-[#F4EBD9]':''}`} onClick={()=>{setSm(null);mut(n=>{n.gsel=x.id})}}>{x.name}</Ghost>)}</div>
+  {cf&&<div className="p-2 border-b border-[#5C3A21]/40 bg-[#fbf5e6] shrink-0 max-h-[55%] overflow-auto"><b className="text-sm">招集する人物（2〜6名）：{cf.sel.length}名</b><Picker G={G} sel={cf.sel} onToggle={tg(setCf,6)}/><input value={cf.name} onChange={e=>setCf({...cf,name:e.target.value})} placeholder="グループ名（空欄で自動生成）" className="w-full border border-[#5C3A21] rounded p-1 bg-white text-sm my-1"/><div className="flex gap-1"><Btn disabled={cf.sel.length<2} onClick={create}>作成</Btn><Ghost onClick={()=>setCf(null)}>キャンセル</Ghost></div></div>}
+  {!grp?<p className="p-4 text-sm opacity-70">「＋作成」で複数の武将・君主を招集し、軍議や密談を開けます。</p>:<>
+  <div className="px-2 py-1 border-b border-[#5C3A21]/40 shrink-0">
+   <div className="flex gap-1 items-center"><input defaultValue={grp.name} key={grp.id} onBlur={e=>{const v=e.target.value.trim();if(v&&v!==grp.name)mut(n=>{n.groups.find(x=>x.id===grp.id).name=v})}} className="flex-1 min-w-0 border border-[#5C3A21]/50 rounded px-1 bg-white font-bold text-sm"/><Ghost c="text-xs !px-1.5 !py-0.5" onClick={()=>setAd(ad?null:{sel:[]})}>＋追加</Ghost><Ghost c="text-xs !px-1.5 !py-0.5" onClick={()=>mut(n=>{n.groups=n.groups.filter(x=>x.id!==grp.id);n.gsel=null})}>🚪</Ghost></div>
+   <div className="flex gap-1 overflow-x-auto mt-1 pb-0.5">{grp.members.map(n=>{const o=mo(n),f=o&&o.g==='female';return <button key={n} onClick={()=>setSm(sm===n?null:n)} className={`shrink-0 flex items-center gap-1 border border-[#5C3A21]/50 rounded-full pl-0.5 pr-2 text-xs ${sm===n?'bg-[#E0A800]/40':'bg-[#fbf5e6]'}`}><span className={`w-5 h-5 rounded-full text-white text-[10px] flex items-center justify-center ${f?'bg-[#b5546a]':'bg-[#4a6fa5]'}`}>{n[0]}</span>{n.slice(0,4)}</button>})}</div>
+   {sm&&(()=>{const o=mo(sm);return <div className="text-[11px] mt-1 flex items-center gap-2 flex-wrap"><b>{sm}</b><span className={o&&o.g==='female'?'text-[#b5546a]':'text-[#4a6fa5]'}>{o&&o.g==='female'?'♀':'♂'}</span><span>{o?o.fac+'・'+o.loc:''}</span><button className="ml-auto underline text-red-800" onClick={()=>kick(sm)}>退室させる</button></div>})()}
+   {ms&&<p className="text-xs text-red-700 mt-1">{ms}</p>}
+   {ad&&<div className="mt-1 max-h-[40vh] overflow-auto"><Picker G={G} sel={ad.sel} exclude={grp.members} onToggle={tg(setAd,6-grp.members.length)}/><Btn c="mt-1" disabled={!ad.sel.length} onClick={add}>参加させる</Btn></div>}</div>
+  <div ref={ref} className="flex-1 min-h-0 overflow-auto p-2">{grp.msgs.map((m,i)=>{const o=mo(m.who);return <div key={i} className={`mb-2.5 flex flex-col ${m.r==='u'?'items-end':''}`}>{m.r==='a'&&<div className="text-xs opacity-70 mb-0.5">{m.who} <span className={o&&o.g==='female'?'text-[#b5546a]':'text-[#4a6fa5]'}>{o&&o.g==='female'?'♀':'♂'}</span></div>}<div className={`max-w-[90%] px-3 py-2 rounded-xl text-[15px] leading-relaxed whitespace-pre-wrap ${m.r==='u'?'bg-[#5C3A21] text-[#F4EBD9]':m.r==='s'?'bg-[#E0A800]/30 text-xs':'bg-[#fbf5e6] border border-[#5C3A21]/40'}`}>{m.t}</div></div>})}{busy&&<div className="text-sm opacity-70 animate-pulse">一同が議論している…</div>}</div>
+  <div className="p-2 flex gap-1 border-t border-[#5C3A21]/40 shrink-0"><input value={t} onChange={e=>setT(e.target.value)} onKeyDown={e=>e.key==='Enter'&&send()} placeholder="一同に語りかける（提案・要請・牽制など）" className="flex-1 min-w-0 border border-[#5C3A21] rounded p-2 bg-[#fbf5e6]"/><Btn disabled={busy} onClick={send}>発言</Btn></div></>}</div>}
+function OffTab({G,onOpen}){
+ const [gf,setGf]=useState('all'),[ff,setFf]=useState('all'),[ef,setEf]=useState('act'),[so,setSo]=useState('tot'),[q,setQ]=useState('');
+ let L=viewOff(G).filter(o=>(gf==='all'||o.g===gf)&&(ff==='all'||(ff==='own'?o.fac==='自軍':ff==='free'?o.fac==='在野':o.fac!=='自軍'&&o.fac!=='在野'))&&(ef==='all'||act(o,G.y))&&(!q||(o.name+o.fac+o.loc+o.tag).includes(q)));
+ const tot=o=>o.st.reduce((a,b)=>a+b,0);const key={tot:o=>-tot(o),w:o=>-o.st[0],z:o=>-o.st[1],l:o=>-o.loy,n:o=>o.name};
+ L=L.sort((a,b)=>so==='n'?a.name.localeCompare(b.name,'ja'):key[so](a)-key[so](b));
+ const Sel=({v,set,o})=><select value={v} onChange={e=>set(e.target.value)} className="border border-[#5C3A21] rounded p-1 bg-[#fbf5e6] text-xs">{o.map(([a,b])=><option key={a} value={a}>{b}</option>)}</select>;
+ return <div className="h-full overflow-auto p-2"><input value={q} onChange={e=>setQ(e.target.value)} placeholder="名前・地方・タグで検索" className="w-full border border-[#5C3A21] rounded p-2 bg-[#fbf5e6] mb-1"/>
+  <div className="flex flex-wrap gap-1 mb-2"><Sel v={gf} set={setGf} o={[['all','性別:すべて'],['male','♂ 男性'],['female','♀ 女性']]}/><Sel v={ff} set={setFf} o={[['all','所属:すべて'],['own','自軍'],['other','他勢力'],['free','在野']]}/><Sel v={ef} set={setEf} o={[['act','活動中のみ'],['all','英雄集結（全時代）']]}/><Sel v={so} set={setSo} o={[['tot','総合力'],['w','武力'],['z','知力'],['l','忠誠'],['n','名前']]}/></div>
+  <p className="text-xs opacity-70 mb-1">{L.length}名（能力値・没年は概算です）</p>
+  {L.map(o=><div key={o.name} onClick={()=>onOpen(o.name)} className="border border-[#5C3A21] rounded-lg p-2 mb-2 bg-[#fbf5e6] active:bg-[#efe2c4]">
+   <div className="flex items-center gap-2"><div className={`w-9 h-9 rounded-full flex items-center justify-center text-white font-bold ${o.g==='female'?'bg-[#b5546a]':'bg-[#4a6fa5]'}`}>{o.name[0]}</div>
+   <div className="flex-1"><b>{o.name}</b> <span className={o.g==='female'?'text-[#b5546a]':'text-[#4a6fa5]'}>{o.g==='female'?'♀':'♂'}</span> <span className="text-xs">{o.fac}・{o.loc}</span><div className="text-[10px] opacity-70">{o.b}〜{o.d}（{G.y-o.b}歳）　{o.tag}</div></div><div className="font-bold">{tot(o)}</div></div>
+   <div className="grid grid-cols-4 gap-x-2 gap-y-1 mt-1 text-[10px]">{[...o.st,o.loy,o.stab].map((v,i)=><div key={i}>{SN[i]} {v}<Bar v={v} c={SC[i]}/></div>)}</div></div>)}</div>}
+function TimeTab({G,busy,setSpd,onNext,onName,setLife}){
+ return <div className="h-full overflow-auto p-2"><div className="border border-[#5C3A21] rounded-lg p-3 bg-[#fbf5e6] mb-2"><div className="text-xl font-bold">{dstr(G)}</div><div className="text-xs">仁徳{G.rep.ren} ／ 武名{G.rep.wu} ／ 悪名{G.rep.evil} ／ 信用{G.rep.trust}</div>
+  <div className="flex flex-wrap gap-1 my-2">{Object.entries(SPD).map(([k,[n]])=><Ghost key={k} c={(G.spd||'auto')===k?'!bg-[#5C3A21] !text-[#F4EBD9]':''} onClick={()=>setSpd(k)}>{n}</Ghost>)}</div>
+  <div className="flex gap-1 mb-2 items-center text-xs flex-wrap">武将の寿命：{[['hist','史実の寿命を反映'],['keep','生存を維持']].map(([k,t])=><Ghost key={k} c={(G.life||'hist')===k?'!bg-[#5C3A21] !text-[#F4EBD9]':''} onClick={()=>setLife(k)}>{t}</Ghost>)}</div><Btn c="w-full" disabled={busy} onClick={onNext}>{busy?'演算中…':'⏩ 次の大きなイベントまで進む'}</Btn></div>
+  {(G.news||[]).length>0&&<details className="mb-2"><summary className="font-bold cursor-pointer">📰 瓦版バックナンバー（{G.news.length}号）</summary>{[...G.news].reverse().slice(0,30).map((is,i)=><NewsCard key={i} issue={is} G={G} onName={onName} title="📰 瓦版"/>)}</details>}
+  <b>履歴年表</b>{[...G.log].reverse().map((l,i)=><div key={i} className="border-l-4 pl-2 py-1 my-1 text-sm" style={{borderColor:l.k==='event'?'#4a6fa5':l.k==='chat'?'#b5546a':'#5C3A21'}}><div className="text-xs opacity-70">{l.t}</div>{l.s}</div>)}</div>}
+/* ===== アプリ ===== */
+function App(){
+ const [cfg,setCfg]=useState(()=>{const c=ld('sgs_cfg_gemini',{key:'',model:'gemini-4-hydrogen'});return{...c,key:(c.key||'').trim(),model:['gemini-4-hydrogen','gemini-3.8-flash','gemini-3.6-flash','gemini-3.5-flash-lite'].includes(c.model)?c.model:'gemini-4-hydrogen'}});
+ const [G,setG]=useState(null),gr=useRef(null);gr.current=G;LIFE=(G&&G.life)||'hist';
+ const [tab,setTab]=useState(0),[modal,setModal]=useState(null),[busy,setBusy]=useState(false),[err,setErr]=useState('');
+ const [mp,setMp]=useState(()=>{const v=ld('sgs_ui',{mp:30}).mp;return typeof v==='number'?v:30}),bodyRef=useRef(null),dragR=useRef(false);useEffect(()=>{sv('sgs_ui',{mp})},[mp]);const uc=G?(G.nu||0)+(G.letters||[]).filter(l=>!l.read).length:0;
+ useEffect(()=>{sv('sgs_cfg_gemini',{...cfg,key:(cfg.key||'').trim()})},[cfg]);useEffect(()=>{if(G)sv('sgs_auto',G)},[G]);
+ const mut=f=>setG(g=>{const n=cl(g);f(n);return n});
+ const prepStart=async c=>{
+  if(!cfg.key||c.lord.startsWith('👑')||c.lord==='新興勢力')return c;
+  const nm=c.lord.startsWith('武:')?c.lord.slice(2):c.lord,sp=startFor(nm,c.y);if(!sp||!sp.gen)return c;
+  setBusy(true);
+  try{const r=jparse(await api(cfg,'あなたは三国志の歴史に詳しいゲームデザイナーです。JSONのみで返答してください。',[{role:'user',content:`${c.y}年における${nm}の史実上の立場と所在を決めてください。JSONのみ:{"k":"lord|off|free|wander","c":"所在都市(${CN.join('/')})","t":兵数(整数),"f":兵糧(整数),"h":"所属・主君の勢力名(なければ空)","s":"身分(例:騎都尉・在野の士・放浪中)","i":"導入文100字以内(なぜそこにいて、どんな立場か)","r":["同行する配下の武将名"]}。放浪・隠遁・単騎の場合は兵数1〜数十、兵糧は携行分のみ。領地を持つ君主以外は領地を持たない。`}],700));
+   const k=['lord','off','free','wander'].includes(r.k)?r.k:sp.k,city=CITIES[r.c]?r.c:sp.c;
+   return{...c,init:{k,c:city,t:Math.max(1,Math.min(200000,Math.round(+r.t||sp.t))),f:Math.max(5,Math.round(+r.f||sp.f)),h:r.h&&r.h!=='なし'?String(r.h):sp.h,s:String(r.s||sp.s),i:String(r.i||sp.i).slice(0,160),r:(r.r||[]).map(String),oc:k==='lord'?[city]:undefined}}}
+  catch(e){setErr('初期状態のAI生成に失敗したため、標準の設定で開始しました。（'+e.message+'）');return c}finally{setBusy(false)}};
+ const start=async c=>{
+  const g=newGame(await prepStart(c));setG(g);setTab(0);setErr('');
+  if(cfg.key){setBusy(true);try{const own=CN.filter(n=>g.terr[n]==='自軍');const r=jparse(await api(cfg,`三国志の${g.y}年${seasonOf(g.m)}時点の史実に基づく世界を、JSONのみで返答:{"terr":{"都市":"支配勢力名"},"events":["その時代の直近の出来事3件"]}。都市は${CN.join('/')}。勢力名は曹操・劉備・孫権・魏・蜀・呉・袁紹・董卓などの通称で。`,[{role:'user',content:`年代:${g.y}年。プレイヤー(${g.lord})の領土は${own.join('・')}で、これは変更しないこと。${g.emp?'プレイヤーは皇帝（天子）。当時の宮廷の状況（宦官・外戚・名臣・朝臣）をeventsに含めること。':''}`}],900));
+   mut(n=>{for(const k in (r.terr||{}))if(CITIES[k]&&n.terr[k]!=='自軍')n.terr[k]=r.terr[k];(r.events||[]).forEach(e=>n.log.push({t:dstr(n),k:'event',s:String(e)}))})}catch(e){setErr('初期世界のAI生成に失敗したため、標準の勢力図で開始しました。（'+e.message+'）')}setBusy(false)}};
+ const doAct=async text=>{
+  if(busy)return;setBusy(true);setErr('');const g=gr.current;let r=null;
+  try{r=cfg.key?jparse(await api(cfg,STORY_SYS,[{role:'user',content:ctx(g)+'\n【プレイヤーの行動】'+text}])):localStoryMulti(g,text)}catch(e){setErr(e.message)}
+  if(r&&!(r.news&&r.news.length))r=withNews(g,r);if(r&&!(r.letters&&r.letters.length))r=withLetters(g,r);
+  if(r)mut(n=>{n.story.push({k:'act',s:'✓ 実行済：'+text});n.log.push({t:dstr(n),k:'act',s:'✓ 実行済：'+text});applyRes(n,r,'story')});setBusy(false)};
+ const next=async()=>{
+  if(busy)return;setBusy(true);setErr('');const g=gr.current;let r=null;
+  try{r=cfg.key?jparse(await api(cfg,STORY_SYS+'今回はプレイヤーの行動はなく、勢力同士の戦争・外交・領土変化など次の大きなイベントが起きるまで時間を進め、textにその概要を書く。daysは30〜120。orderReportsは空配列。',[{role:'user',content:ctx(g)}])):{text:'季節が移ろい、群雄は静かに力を蓄えた。（※簡易シミュレーション）',days:45,events:['各地で小競り合いが続いた。'],rep:{}}}catch(e){setErr(e.message)}
+  if(r&&!(r.news&&r.news.length))r=withNews(g,r);if(r&&!(r.letters&&r.letters.length))r=withLetters(g,r);
+  if(r)mut(n=>{if(!cfg.key||!spdDays(n))applyRes(n,r,'event');else{const sd=n.spd;n.spd='auto';applyRes(n,r,'event');n.spd=sd}});setBusy(false);setTab(3)};
+ const readNews=(name,it)=>{mut(n=>{n.sel=name;n.chats[name]=n.chats[name]||[];n.chats[name].push({r:'s',t:'📰 話題：'+it.h});n.topic={name,h:it.h,b:it.b}});setTab(1)};
+ const openChat=name=>{mut(n=>{n.sel=name;n.cmode='one';n.chats[name]=n.chats[name]||[]});setTab(1)};
+ const openGroupFor=name=>{mut(n=>{const q=(n.groups||[]).find(x=>x.members.includes(name));if(q){n.gsel=q.id;n.cmode='grp'}});setTab(1)};
+ const send=async(text,sel)=>{
+  if(sel){mut(n=>{n.sel=sel});return}
+  const g=gr.current,o=viewOff(g).find(x=>x.name===g.sel);if(!o||busy)return;if(!act(o,g.y)){mut(n=>{(n.chats[o.name]=n.chats[o.name]||[]).push({r:'s',t:'📜 '+o.name+'はすでにこの世にいない（'+o.d+'年没）。'})});return}setBusy(true);setErr('');
+  mut(n=>n.chats[o.name].push({r:'u',t:text}));let r=null;
+  try{if(cfg.key){const sys=`あなたは三国志の人物「${o.name}」(${o.g==='female'?'女性':'男性'}・所属${o.fac}・所在${o.loc}・${o.tag}・武${o.st[0]}知${o.st[1]}政${o.st[2]}統${o.st[3]}魅${o.st[4]}・忠誠${o.loy})。性別と立場に合った口調・一人称で、プレイヤー(${g.lord}・${g.lg==='female'?'女性':'男性'})と1対1で話す。${g.emp?'（プレイヤーは皇帝。実権:'+EMPW[g.emp.power]+'。権臣:'+(g.emp.handler||'なし')+'。相手の立場・利害に応じ、素直に従うか面従腹背か反発するかを描く）':''}下の評判とこれまでの行動・他の武将との交渉履歴を必ず踏まえ、善政や裏切りを覚えている人物として反応する。\n${ctx(g)}${g.topic&&g.topic.name===o.name?'\n【今回の話題（瓦版の記事）】'+g.topic.h+'：'+g.topic.b+'。この出来事についてあなたの立場・見解で語り、プレイヤーの質問や提案（進軍の件・城の防衛など）に応じる。':''}\nJSONのみで返答:{"reply":"台詞","loy":忠誠増減(-20〜20),"outcome":"none|recruit|alliance|trade|discord","target":"discordの対象武将名","storySyncNote":"メインストーリーへ引き継ぐ事実の一文（密約・依頼・約束・警告・敵対など。なければ空文字）","activePromises":[{"text":"約束内容","due":"期限","cond":"履行条件","status":"pending|done|broken"}],"statAndResourceDelta":{"troops":0,"food":0,"loy":0,"trust":0,"fac":"所属変更時のみ","loc":"現在地変更時のみ"},"mapDelta":{"arrows":[{"f":"","t":"","k":"atk|def|sup"}],"terr":{"都市":"勢力"},"battles":[]}}。recruitは忠誠が十分高い時だけ。約束は双方が実際に合意した時だけactivePromisesに入れ、成立していない話をstorySyncNoteに書かないこと。`;
+   const hs=(g.chats[o.name]||[]).filter(m=>m.r!=='s').slice(-10).map(m=>({role:m.r==='u'?'user':'assistant',content:m.t}));
+   const ms=[...hs,{role:'user',content:text}].reduce((q,m)=>{const p=q[q.length-1];p&&p.role===m.role?p.content+='\n'+m.content:q.push({...m});return q},[]);
+   if(ms[0].role!=='user')ms.unshift({role:'user',content:'（会談開始）'});
+   r=jparse(await api(cfg,sys,ms,1100))}else r=localChat(g,o,text)}catch(e){setErr(e.message)}
+  mut(n=>{if(!r)return;const ch=n.chats[o.name],x=n.off[o.name]||(n.off[o.name]={fac:'在野',loc:'洛陽',loy:50});x.loy=clamp((x.loy??o.loy)+(+r.loy||0));ch.push({r:'a',t:r.reply||'…'});
+   const ds=dstr(n),oc=r.outcome,say=m=>{ch.push({r:'s',t:'📜 '+m});n.log.push({t:ds,k:'chat',s:`${o.name}との交渉：${m}`})};
+   if(oc==='recruit'&&x.fac!=='自軍'){x.fac='自軍';n.badges.push({c:x.loc||n.loc,t:'登用成功'});say('登用成功！'+o.name+'が仲間に加わった')}
+   else if(oc==='alliance'){n.badges.push({c:x.loc||n.loc,t:'同盟'});say('同盟が成立した');n.rep.trust=clamp(n.rep.trust+2)}
+   else if(oc==='trade'){n.rep.trust=clamp(n.rep.trust+2);chg(n,{food:400});say('交易の合意（兵糧+400）')}
+   else if(oc==='discord'&&r.target&&n.off[r.target]){n.off[r.target].loy=clamp(n.off[r.target].loy-15);say(r.target+'への離間工作が成功した')}
+   else n.log.push({t:ds,k:'chat',s:`${o.name}と会談：「${text.slice(0,40)}」`});
+  syncChat(n,o,x,r,ds)});
+  setBusy(false)};
+ const gsend=async text=>{
+  const g=gr.current,grp=(g.groups||[]).find(x=>x.id===g.gsel);if(!grp||busy)return;
+  const all=viewOff(g),mem=grp.members.map(n=>all.find(o=>o.name===n)).filter(o=>o&&act(o,g.y));
+  if(!mem.length){mut(n=>{n.groups.find(x=>x.id===n.gsel).msgs.push({r:'s',t:'📜 参加者は全員すでにこの世にいない。'})});return}
+  setBusy(true);setErr('');mut(n=>{const q=n.groups.find(x=>x.id===n.gsel);q.msgs.push({r:'u',t:text});q.lastAt=Date.now()});let r=null;
+  try{if(cfg.key){const prof=mem.map(o=>`・${o.name}(${o.g==='female'?'女性':'男性'}／所属${o.fac}／所在${o.loc}／${o.tag}／武${o.st[0]}知${o.st[1]}政${o.st[2]}統${o.st[3]}魅${o.st[4]}／君主への忠誠${o.loy})`).join('\n');
+   const sys=`あなたは三国志の軍議・密談の場の進行役で、参加者全員を同時に演じる。\n【参加者】\n${prof}\nプレイヤーは${g.lord}(${g.lg==='female'?'女性':'男性'})。${g.emp?'プレイヤーは皇帝で実権は'+EMPW[g.emp.power]+'（権臣:'+(g.emp.handler||'なし')+'）。':''}各人物は自分の性格・立場・性別・利害・過去の因縁（下の文脈にあるストーリー行動と個別チャット履歴）に基づき、順番または掛け合いで発言する。賛成・反論・牽制・同調・気まずい沈黙・他の参加者への皮肉など人物同士のやり取りも描き、利害が対立する者は異議を唱えること。講評や助言は書かない。\n${ctx(g)}\n【このグループの直近の会話】\n${grp.msgs.filter(m=>m.r!=='s').slice(-12).map(m=>(m.r==='u'?'君主':m.who)+'：'+m.t).join('\n')}\nJSONのみで返答:{"replies":[{"who":"参加者名","t":"発言"}],"memberDelta":[{"name":"","loy":増減,"fac":"変更時のみ","loc":"変更時のみ"}],"storySyncNote":"メインストーリーへ引き継ぐ事実の一文（なければ空文字）","activePromises":[{"text":"約束内容","due":"期限","cond":"履行条件","status":"pending|done|broken"}],"statAndResourceDelta":{"troops":0,"food":0,"trust":0},"mapDelta":{"arrows":[{"f":"","t":"","k":"atk|def|sup"}],"terr":{"都市":"勢力"},"battles":[]}}。repliesは3〜8件で参加者以外は登場させない。合意・約束は実際に成立した時だけactivePromises・storySyncNoteへ入れる。`;
+   r=jparse(await api(cfg,sys,[{role:'user',content:text}],1600))}else r=localGroup(g,mem,text)}catch(e){setErr(e.message)}
+  mut(n=>{if(!r)return;const q=n.groups.find(x=>x.id===grp.id);if(!q)return;
+   (r.replies||[]).filter(p=>p&&p.t&&q.members.includes(p.who)).forEach(p=>q.msgs.push({r:'a',who:p.who,t:String(p.t)}));
+   (r.memberDelta||[]).forEach(d=>{const x=n.off[d.name];if(x&&q.members.includes(d.name)){x.loy=clamp((x.loy??50)+(+d.loy||0));if(d.fac&&typeof d.fac==='string')x.fac=d.fac;if(d.loc&&CITIES[d.loc])x.loc=d.loc}});
+   syncChat(n,{name:'軍議「'+q.name+'」',grp:true},{loy:0},r,dstr(n));q.msgs=q.msgs.slice(-80);
+   const note=String(r.storySyncNote||'').trim();if(note)q.members.forEach(m=>{if(n.chats[m])n.chats[m].push({r:'s',t:'📜 「'+q.name+'」で決した事：'+note})})});
+  setBusy(false)};
+ const find=async()=>{
+  if(busy)return;setBusy(true);setErr('');const g=gr.current;
+  try{if(cfg.key){const r=jparse(await api(cfg,`三国志の${g.y}年に、${g.loc}周辺に実在しうる隠れた賢人・女傑・または完全オリジナルの人物を1人生成。JSONのみ:{"name":"","gender":"male|female","fac":"在野","loc":"${CN.join('|')}","tag":"肩書き","st":[武,知,政,統,魅(30〜95)],"loy":好感度30〜60}`,[{role:'user',content:'既存の人物名は避けること: '+viewOff(g).slice(0,0).map(o=>o.name).join('')}],500));
+   if(!r.name)throw new Error('人物を生成できませんでした。');
+   mut(n=>{n.extra.push({name:r.name,g:r.gender==='female'?'female':'male',lab:'在野',b:n.y-35,d:n.y+30,st:(r.st||[60,60,60,60,60]).slice(0,5).map(v=>clamp(v,20,100)),loy:clamp(r.loy??45),stab:60,tag:r.tag||'在野の人材'});n.off[r.name]={fac:'在野',loc:CITIES[r.loc]?r.loc:n.loc,loy:clamp(r.loy??45)};n.sel=r.name;n.chats[r.name]=[{r:'s',t:'📜 '+n.loc+'周辺で新たな人材を見つけた。'}]})}
+  else{const c=viewOff(g).filter(o=>act(o,g.y)&&o.fac==='在野'&&!g.chats[o.name]);if(!c.length)throw new Error('探索できる在野の人材がいません。');const o=c[hash(String(g.d+g.m))%c.length];mut(n=>{n.sel=o.name;n.chats[o.name]=[{r:'s',t:'📜 '+o.name+'を見つけた。'}]})}}
+  catch(e){setErr(e.message)}setBusy(false)};
+ const load=d=>{setG(fixSave({news:[],diplomacyLedger:[],activePromises:[],pendingDiplomaticEffects:[],cr:[],groups:[],gsel:null,...d,res:d.res||defRes(d)}));setModal(null);setTab(0)};
+ return <div className="h-full flex flex-col"><div className="flex items-center justify-between px-3 h-11 bg-[#5C3A21] text-[#F4EBD9] shrink-0" style={{paddingTop:'env(safe-area-inset-top,0)'}}><b>⚔️ 三国志シミュレーター</b><div className="flex gap-3 text-lg">{G&&<button onClick={()=>{if(confirm('タイトルに戻ります（オートセーブ済み）'))setG(null)}}>🏠</button>}<button onClick={()=>setModal('sl')}>💾</button><button onClick={()=>setModal('set')} className="text-xs border border-[#F4EBD9]/60 rounded px-2 py-0.5 flex items-center gap-1">🔑 API設定 <span className={cfg.key?'text-green-300':'text-red-300'}>● {cfg.key?'接続中':'未設定'}</span></button></div></div>
+  {!G?<div className="flex-1 overflow-auto"><Start onStart={start} openLoad={()=>setModal('sl')}/></div>:<div ref={bodyRef} className="flex-1 min-h-0 flex flex-col">
+   <div className="min-h-0 overflow-hidden" style={{flex:`${mp} 1 0`}}><MapView G={G} onTalk={openChat}/></div><ResBar G={G}/>
+   <div className="shrink-0 flex items-center gap-1 px-1 bg-[#e8d9b8] border-b border-[#5C3A21]/50" style={{height:30}}><div className="flex-1 h-full flex items-center justify-center" style={{touchAction:'none',cursor:'row-resize'}} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);dragR.current=true}} onPointerMove={e=>{if(!dragR.current||!bodyRef.current)return;const r=bodyRef.current.getBoundingClientRect();setMp(Math.max(0,Math.min(70,Math.round((e.clientY-r.top)/r.height*100))))}} onPointerUp={()=>{dragR.current=false}}><span className="w-14 h-1.5 rounded bg-[#5C3A21]/60"/></div>{[['地図広め',50],['標準',32],['会話広め',14],['畳む',0]].map(([t,v])=><button key={t} onClick={()=>setMp(v)} className={`text-[10px] px-1.5 py-0.5 rounded border border-[#5C3A21] ${mp===v?'bg-[#5C3A21] text-[#F4EBD9]':''}`}>{t}</button>)}</div>
+   <div className="min-h-0 flex flex-col" style={{flex:`${100-mp} 1 0`}}><div className="flex shrink-0 border-b-2 border-[#5C3A21] bg-[#e8d9b8]">{['📖','💬','👥','🕒'].map((t,i)=><button key={i} onClick={()=>setTab(i)} className={`flex-1 py-2 text-xs ${tab===i?'bg-[#5C3A21] text-[#F4EBD9]':''}`}>{t}{i===0&&uc>0&&<span className="ml-1 bg-red-600 text-white rounded-full px-1.5 text-[10px] align-top">{uc}</span>}<br/>{['ストーリー','チャット','君主と武将','時間'][i]}</button>)}</div>
+   <div className="flex-1 min-h-0" style={{paddingBottom:'env(safe-area-inset-bottom,0)'}}>
+    {tab===0&&<StoryTab G={G} busy={busy} err={err} onAct={doAct} onName={readNews} onGo={openChat} onGrp={openGroupFor} onReadNews={()=>mut(n=>{n.nu=0})} onReadLetter={id=>mut(n=>{const l=(n.letters||[]).find(x=>x.id===id);if(l)l.read=true})}/>}
+    {tab===1&&<ChatTab G={G} cfg={cfg} busy={busy} onSend={send} onFind={find} mut={mut} onGSend={gsend}/>}
+    {tab===2&&<OffTab G={G} onOpen={openChat}/>}
+    {tab===3&&<TimeTab G={G} busy={busy} setSpd={k=>mut(n=>{n.spd=k})} onNext={next} onName={readNews} setLife={k=>mut(n=>{n.life=k})}/>}</div></div></div>}
+  {err&&tab!==0&&<div className="fixed bottom-2 left-2 right-2 z-40 bg-red-100 border border-red-400 rounded p-2 text-sm" onClick={()=>setErr('')}>{err}</div>}
+  {modal==='set'&&<Settings cfg={cfg} setCfg={setCfg} onClose={()=>setModal(null)}/>}
+  {modal==='sl'&&<SaveLoad G={G} onLoad={load} onClose={()=>setModal(null)}/>}</div>}
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script></body></html>
